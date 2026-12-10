@@ -167,6 +167,12 @@ const calculateTotalPrice = (qtyPr, hargaModal) => {
     return (qty * modal).toFixed(2);
 };
 
+const calculateWarehouseStock = (item) =>
+    parseNumber(item?.stokG1 ?? item?.stok_g1) +
+    parseNumber(item?.stokG2 ?? item?.stok_g2) +
+    parseNumber(item?.stokG3 ?? item?.stok_g3) +
+    parseNumber(item?.stokG4 ?? item?.stok_g4);
+
 const calculateTotalStock = (item) => {
     const total =
         parseNumber(item?.stokG1 ?? item?.stok_g1) +
@@ -921,7 +927,7 @@ export default function PurchaseRequirementCreate() {
                             : 0) - parseNumber(item.qtyPr),
                     ),
                 unit: item.satuan,
-                stok: calculateTotalStock(item),
+                stok: calculateWarehouseStock(item),
                 stok_g1: item.stokG1,
                 stok_g2: item.stokG2,
                 stok_g3: item.stokG3,

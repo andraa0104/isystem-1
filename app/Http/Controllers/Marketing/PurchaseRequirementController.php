@@ -1168,20 +1168,18 @@ class PurchaseRequirementController
                         $hasStockParts = collect($stockParts)->contains(fn ($value) => $value !== null && $value !== '');
                         $stockTotal = null;
 
-                        if (array_key_exists('stok', $item) && $item['stok'] !== null && $item['stok'] !== '') {
-                            $stockTotal = is_numeric($item['stok']) ? (float) $item['stok'] : null;
-                        } elseif ($hasStockParts) {
+                        if ($hasStockParts) {
                             $stockTotal = collect($stockParts)->sum(fn ($value) => is_numeric($value) ? (float) $value : 0);
-                        } elseif (! empty($item['kd_material'])) {
+                        } elseif (! empty($item['kd_material']) && $stockRows->has(mb_strtolower(trim((string) $item['kd_material'])))) {
                             $stockRow = $stockRows->get(mb_strtolower(trim((string) $item['kd_material'])));
 
-                            if ($stockRow) {
-                                $stockTotal =
-                                    (is_numeric($stockRow->stok_g1 ?? null) ? (float) $stockRow->stok_g1 : 0) +
-                                    (is_numeric($stockRow->stok_g2 ?? null) ? (float) $stockRow->stok_g2 : 0) +
-                                    (is_numeric($stockRow->stok_g3 ?? null) ? (float) $stockRow->stok_g3 : 0) +
-                                    (is_numeric($stockRow->stok_g4 ?? null) ? (float) $stockRow->stok_g4 : 0);
-                            }
+                            $stockTotal =
+                                (is_numeric($stockRow->stok_g1 ?? null) ? (float) $stockRow->stok_g1 : 0) +
+                                (is_numeric($stockRow->stok_g2 ?? null) ? (float) $stockRow->stok_g2 : 0) +
+                                (is_numeric($stockRow->stok_g3 ?? null) ? (float) $stockRow->stok_g3 : 0) +
+                                (is_numeric($stockRow->stok_g4 ?? null) ? (float) $stockRow->stok_g4 : 0);
+                        } elseif (array_key_exists('stok', $item) && $item['stok'] !== null && $item['stok'] !== '') {
+                            $stockTotal = is_numeric($item['stok']) ? (float) $item['stok'] : null;
                         }
 
                         $insertData[] = [
