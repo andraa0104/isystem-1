@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Marketing;
 
 use App\Events\PurchaseOrderInChanged;
 use App\Services\Marketing\PurchaseOrderInService;
+use App\Support\LatinTextSanitizer;
 use Illuminate\Database\Connection;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
@@ -1623,9 +1624,12 @@ class PurchaseOrderInController
                 ->with('error', 'Data PO In tidak ditemukan.');
         }
 
+        $normalizedNoPoin = LatinTextSanitizer::sanitize(trim((string) $purchaseOrderIn->no_poin)) ?? '';
+        $normalizedCustomerName = LatinTextSanitizer::sanitize((string) $purchaseOrderIn->customer_name) ?? '';
+
         $prUsage = DB::table('tb_detailpr as pr')
-            ->where('pr.ref_po', trim((string) $purchaseOrderIn->no_poin))
-            ->whereRaw('lower(trim(pr.for_customer)) = lower(trim(?))', [(string) $purchaseOrderIn->customer_name])
+            ->where('pr.ref_po', $normalizedNoPoin)
+            ->whereRaw('lower(trim(pr.for_customer)) = lower(trim(?))', [$normalizedCustomerName])
             ->select('pr.kd_material')->selectRaw('count(*) as has_pr')
             ->groupBy('pr.kd_material');
 
@@ -2161,6 +2165,9 @@ class PurchaseOrderInController
             'materials.*.remark' => ['nullable', 'string'],
         ]);
 
+        $validated['no_poin'] = LatinTextSanitizer::sanitize(trim((string) $validated['no_poin'])) ?? '';
+        $validated['customer_name'] = LatinTextSanitizer::sanitize(trim((string) $validated['customer_name'])) ?? '';
+
         // Validasi: sender_name harus ada di tb_cspic untuk customer yang dipilih
         $kdCustomer = trim((string) ($validated['kd_customer'] ?? ''));
         $senderName = trim((string) ($validated['sender_name'] ?? ''));
@@ -2239,6 +2246,9 @@ class PurchaseOrderInController
             'ppn_value' => ['nullable', 'numeric', 'min:0'],
             'grand_total' => ['nullable', 'numeric', 'min:0'],
         ]);
+
+        $validated['no_poin'] = LatinTextSanitizer::sanitize(trim((string) $validated['no_poin'])) ?? '';
+        $validated['customer_name'] = LatinTextSanitizer::sanitize(trim((string) $validated['customer_name'])) ?? '';
 
         // Validasi: sender_name harus ada di tb_cspic untuk customer yang dipilih
         $kdCustomerUpd = trim((string) ($validated['kd_customer'] ?? ''));

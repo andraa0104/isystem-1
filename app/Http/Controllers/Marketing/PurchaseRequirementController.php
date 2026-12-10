@@ -9,6 +9,7 @@ use App\Services\Marketing\PurchaseRequirementInsightService;
 use App\Services\Marketing\PurchaseRequirementPageQuery;
 use App\Services\Marketing\PurchaseRequirementPoInBalance;
 use App\Services\Marketing\PurchaseRequirementSchema;
+use App\Support\LatinTextSanitizer;
 use Carbon\Carbon;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
@@ -1090,7 +1091,9 @@ class PurchaseRequirementController
                         $dateFormatted = $dateInput;
                     }
 
-                    $refPo = $request->input('ref_po');
+                    $refPo = LatinTextSanitizer::sanitize($request->input('ref_po'));
+                    $payment = LatinTextSanitizer::sanitize($request->input('payment'));
+                    $forCustomer = LatinTextSanitizer::sanitize($request->input('for_customer'));
                     $jenisPr = $request->input('jenis_pr');
                     if (empty($refPo) && ! empty($jenisPr) && $jenisPr !== 'PR For Customer') {
                         $refPo = $this->calculateNextRefPo($jenisPr, $request->input('date'));
@@ -1099,8 +1102,8 @@ class PurchaseRequirementController
                     DB::table('tb_pr')->insert([
                         'no_pr' => $noPr,
                         'date' => $dateFormatted,
-                        'payment' => $request->input('payment'),
-                        'for_customer' => $request->input('for_customer'),
+                        'payment' => $payment,
+                        'for_customer' => $forCustomer,
                         'ref_po' => $refPo,
                         'jenis_pr' => $jenisPr,
                     ]);
@@ -1183,13 +1186,13 @@ class PurchaseRequirementController
 
                         $insertData[] = [
                             'date' => $request->input('date'),
-                            'payment' => $request->input('payment'),
-                            'for_customer' => $item['for_customer'] ?? $request->input('for_customer'),
-                            'ref_po' => $item['ref_po'] ?? $refPo,
+                            'payment' => $payment,
+                            'for_customer' => LatinTextSanitizer::sanitize($item['for_customer'] ?? $forCustomer),
+                            'ref_po' => LatinTextSanitizer::sanitize($item['ref_po'] ?? $refPo),
                             'no' => $item['no'] ?? ($index + 1),
                             'no_pr' => $noPr,
                             'kd_material' => $item['kd_material'] ?? null,
-                            'material' => $item['material'] ?? null,
+                            'material' => LatinTextSanitizer::sanitize($item['material'] ?? null),
                             'qty' => $item['qty'] ?? null,
                             'unit' => $item['unit'] ?? null,
                             'stok' => $stockTotal !== null ? max(0, $stockTotal) : null,
@@ -1197,7 +1200,7 @@ class PurchaseRequirementController
                             'total_price' => $item['total_price'] ?? null,
                             'price_po' => $item['price_po'] ?? null,
                             'margin' => $item['margin'] ?: '0%',
-                            'renmark' => $item['renmark'] ?: ' ',
+                            'renmark' => LatinTextSanitizer::sanitize($item['renmark'] ?: ' '),
                             'qty_po' => 0,
                             'sisa_pr' => $qtyValue,
                             'jenis_pr' => $request->input('jenis_pr'),
@@ -1331,7 +1334,9 @@ class PurchaseRequirementController
                 }
                 $this->poInBalance->adjust($reverts);
 
-                $newRefPo = $request->input('ref_po');
+                $newRefPo = LatinTextSanitizer::sanitize($request->input('ref_po'));
+                $paymentUpd = LatinTextSanitizer::sanitize($request->input('payment'));
+                $forCustomerUpd = LatinTextSanitizer::sanitize($request->input('for_customer'));
                 $jenisPr = $request->input('jenis_pr');
                 if (empty($newRefPo) && ! empty($jenisPr) && $jenisPr !== 'PR For Customer') {
                     $newRefPo = $this->calculateNextRefPo($jenisPr, $request->input('date'), $noPr);
@@ -1341,8 +1346,8 @@ class PurchaseRequirementController
                     ->where('no_pr', $noPr)
                     ->update([
                         'date' => $dateFormatted,
-                        'payment' => $request->input('payment'),
-                        'for_customer' => $request->input('for_customer'),
+                        'payment' => $paymentUpd,
+                        'for_customer' => $forCustomerUpd,
                         'ref_po' => $newRefPo,
                         'jenis_pr' => $jenisPr,
                     ]);
@@ -1356,7 +1361,10 @@ class PurchaseRequirementController
                 $balanceChanges = [];
 
                 foreach ($materials as $index => $item) {
-                    $itemRefPo = $item['ref_po'] ?? $newRefPo;
+                    $itemRefPo = LatinTextSanitizer::sanitize($item['ref_po'] ?? $newRefPo);
+                    $itemForCustomer = LatinTextSanitizer::sanitize($item['for_customer'] ?? $forCustomerUpd);
+                    $itemMaterial = LatinTextSanitizer::sanitize($item['material'] ?? null);
+                    $itemRenmark = LatinTextSanitizer::sanitize($item['renmark'] ?: ' ');
                     $noValue = $item['no'] ?? ($index + 1);
                     $qtyRaw = (float) ($item['qty'] ?? 0);
                     $stok = max(0, (float) ($item['stok'] ?? 0));
@@ -1367,9 +1375,9 @@ class PurchaseRequirementController
                     $sisaPr = max(0, $qtyRaw - $initialRealizedQty);
                     $detailChanged = ! $oldDetail
                         || trim((string) ($oldDetail->ref_po ?? '')) !== trim((string) $itemRefPo)
-                        || trim((string) ($oldDetail->for_customer ?? '')) !== trim((string) ($item['for_customer'] ?? $request->input('for_customer')))
+                        || trim((string) ($oldDetail->for_customer ?? '')) !== trim((string) $itemForCustomer)
                         || trim((string) ($oldDetail->kd_material ?? '')) !== trim((string) ($item['kd_material'] ?? ''))
-                        || trim((string) ($oldDetail->material ?? '')) !== trim((string) ($item['material'] ?? ''))
+                        || trim((string) ($oldDetail->material ?? '')) !== trim((string) ($itemMaterial ?? ''))
                         || (float) ($oldDetail->qty ?? 0) !== $qtyRaw
                         || trim((string) ($oldDetail->unit ?? '')) !== trim((string) ($item['unit'] ?? ''))
                         || (float) ($oldDetail->stok ?? 0) !== $stok
@@ -1377,17 +1385,17 @@ class PurchaseRequirementController
                         || (float) ($oldDetail->total_price ?? 0) !== (float) ($item['total_price'] ?? 0)
                         || (float) ($oldDetail->price_po ?? 0) !== (float) ($item['price_po'] ?? 0)
                         || trim((string) ($oldDetail->margin ?? '')) !== trim((string) ($item['margin'] ?? '0%'))
-                        || trim((string) ($oldDetail->renmark ?? '')) !== trim((string) ($item['renmark'] ?? ''));
+                        || trim((string) ($oldDetail->renmark ?? '')) !== trim((string) ($itemRenmark ?? ''));
 
                     $insertDetails[] = [
                         'date' => $dateFormatted,
-                        'payment' => $request->input('payment'),
-                        'for_customer' => $item['for_customer'] ?? $request->input('for_customer'),
+                        'payment' => $paymentUpd,
+                        'for_customer' => $itemForCustomer,
                         'ref_po' => $itemRefPo,
                         'no' => $noValue,
                         'no_pr' => $noPr,
                         'kd_material' => $item['kd_material'] ?? null,
-                        'material' => $item['material'] ?? null,
+                        'material' => $itemMaterial,
                         'qty' => $qtyRaw,
                         'unit' => $item['unit'] ?? null,
                         'stok' => $stok,
@@ -1395,7 +1403,7 @@ class PurchaseRequirementController
                         'total_price' => $item['total_price'] ?? null,
                         'price_po' => $item['price_po'] ?? null,
                         'margin' => $item['margin'] ?: '0%',
-                        'renmark' => $item['renmark'] ?: ' ',
+                        'renmark' => $itemRenmark,
                         'qty_po' => 0,
                         'sisa_pr' => $sisaPr,
                         'jenis_pr' => $request->input('jenis_pr'),
@@ -1405,13 +1413,13 @@ class PurchaseRequirementController
                         $insertUbah[] = [
                             'no_pr' => $noPr,
                             'date' => $dateFormatted,
-                            'payment' => $request->input('payment'),
+                            'payment' => $paymentUpd,
                             'ref_po' => $itemRefPo,
                             'no' => $noValue,
                             'id' => $noValue,
-                            'for_customer' => $item['for_customer'] ?? $request->input('for_customer'),
+                            'for_customer' => $itemForCustomer,
                             'kd_material' => $item['kd_material'] ?? null,
-                            'material' => $item['material'] ?? null,
+                            'material' => $itemMaterial,
                             'qty' => $qtyRaw,
                             'qty_po' => $qtyRaw,
                             'sisa_pr' => $sisaPr,
