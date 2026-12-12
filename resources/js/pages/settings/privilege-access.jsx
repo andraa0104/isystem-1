@@ -28,6 +28,19 @@ const accessActions = [
     { key: 'delete', label: 'Delete' },
 ];
 
+const salesHppMetricOptions = [
+    { key: 'sales', title: 'Penjualan' },
+    { key: 'hpp', title: 'HPP' },
+    { key: 'biaya', title: 'Biaya Operasional' },
+    { key: 'gross_profit', title: 'Laba Kotor' },
+    { key: 'net_profit', title: 'Laba Bersih' },
+];
+
+const dashboardCardOptions = [
+    ...dashboardCards,
+    { key: 'total_sales', title: 'Total Penjualan' },
+];
+
 const normalizeMenuPermission = (value) => {
     if (value && typeof value === 'object' && !Array.isArray(value)) {
         return {
@@ -59,8 +72,13 @@ export default function PrivilegeAccess() {
     const [selectedUser, setSelectedUser] = useState(null);
     const [menuAccess, setMenuAccess] = useState({});
     const [dashboardCardAccess, setDashboardCardAccess] = useState({});
+    const [salesHppMetricAccess, setSalesHppMetricAccess] = useState({});
     const [saving, setSaving] = useState(false);
     const [saveMessage, setSaveMessage] = useState('');
+
+    const someSalesHppMetrics = salesHppMetricOptions.some(
+        (metric) => salesHppMetricAccess[metric.key],
+    );
 
     const fetchUsers = () => {
         setLoading(true);
@@ -127,6 +145,10 @@ export default function PrivilegeAccess() {
         }));
     };
 
+    const toggleSalesHppMetricAccess = (key) => {
+        setSalesHppMetricAccess((prev) => ({ ...prev, [key]: !prev[key] }));
+    };
+
     const setGroupAccess = (keys, checked) => {
         setMenuAccess((prev) => {
             const next = { ...prev };
@@ -157,6 +179,7 @@ export default function PrivilegeAccess() {
         if (!user?.kd_user) {
             setMenuAccess({});
             setDashboardCardAccess({});
+            setSalesHppMetricAccess({});
             return;
         }
         fetch(
@@ -174,10 +197,12 @@ export default function PrivilegeAccess() {
             .then((data) => {
                 setMenuAccess(data?.data?.menus ?? {});
                 setDashboardCardAccess(data?.data?.dashboard_cards ?? {});
+                setSalesHppMetricAccess(data?.data?.sales_hpp_metrics ?? {});
             })
             .catch(() => {
                 setMenuAccess({});
                 setDashboardCardAccess({});
+                setSalesHppMetricAccess({});
             });
     };
 
@@ -197,6 +222,7 @@ export default function PrivilegeAccess() {
                 kd_user: selectedUser.kd_user,
                 menus: menuAccess,
                 dashboard_cards: dashboardCardAccess,
+                sales_hpp_metrics: salesHppMetricAccess,
             }),
         })
             .then((response) => {
@@ -588,14 +614,8 @@ export default function PrivilegeAccess() {
 
                         <div className="space-y-3">
                             {(() => {
-                                const allChecked =
-                                    dashboardCardKeys.length > 0 &&
-                                    dashboardCardKeys.every(
-                                        (key) => dashboardCardAccess[key],
-                                    );
-                                const someChecked = dashboardCardKeys.some(
-                                    (key) => dashboardCardAccess[key],
-                                );
+                                const allChecked = dashboardCardOptions.every((card) => !!dashboardCardAccess[card.key]);
+                                const someChecked = dashboardCardOptions.some((card) => !!dashboardCardAccess[card.key]);
                                 const groupState = allChecked
                                     ? true
                                     : someChecked
@@ -614,12 +634,7 @@ export default function PrivilegeAccess() {
                                                         const next = {
                                                             ...prev,
                                                         };
-                                                        dashboardCardKeys.forEach(
-                                                            (key) => {
-                                                                next[key] =
-                                                                    checked;
-                                                            },
-                                                        );
+                                                        dashboardCardOptions.forEach((card) => { next[card.key] = checked; });
                                                         return next;
                                                     },
                                                 );
@@ -635,29 +650,39 @@ export default function PrivilegeAccess() {
                                 );
                             })()}
                             <div className="grid gap-3 sm:grid-cols-2">
-                                {dashboardCards.map((card) => (
+                                {dashboardCardOptions.map((card) => (
                                     <div
                                         key={card.key}
                                         className="flex items-center gap-3"
                                     >
                                         <Checkbox
                                             id={`dashboard-card-${card.key}`}
-                                            checked={
-                                                !!dashboardCardAccess[card.key]
-                                            }
-                                            onCheckedChange={() =>
-                                                toggleDashboardCardAccess(
-                                                    card.key,
-                                                )
-                                            }
+                                            checked={!!dashboardCardAccess[card.key]}
+                                            onCheckedChange={() => toggleDashboardCardAccess(card.key)}
                                         />
                                         <Label
                                             htmlFor={`dashboard-card-${card.key}`}
                                         >
-                                            {card.title}
+                                            {card.title}{card.key === 'sales_hpp' && <span className="text-xs text-muted-foreground"> (atur metrik di bawah)</span>}
                                         </Label>
                                     </div>
                                 ))}
+                            </div>
+                            <div className="rounded-lg border border-sidebar-border/70 p-4 space-y-3">
+                                <p className={`text-sm font-medium ${!dashboardCardAccess.sales_hpp ? 'text-muted-foreground' : ''}`}>Metrik Kinerja Finansial</p>
+                                <div className="grid gap-3 sm:grid-cols-2">
+                                    {salesHppMetricOptions.map((metric) => (
+                                        <div key={metric.key} className="flex items-center gap-3">
+                                            <Checkbox
+                                                id={`sales-hpp-metric-${metric.key}`}
+                                                checked={!!salesHppMetricAccess[metric.key]}
+                                                disabled={!dashboardCardAccess.sales_hpp}
+                                                onCheckedChange={() => toggleSalesHppMetricAccess(metric.key)}
+                                            />
+                                            <Label htmlFor={`sales-hpp-metric-${metric.key}`}>{metric.title}</Label>
+                                        </div>
+                                    ))}
+                                </div>
                             </div>
                         </div>
 

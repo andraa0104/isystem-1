@@ -97,6 +97,7 @@ class PrivilegeAccessController extends Controller
             'data' => [
                 'menus' => $this->normalizeMenus($userPrivileges['menus'] ?? []),
                 'dashboard_cards' => $userPrivileges['dashboard_cards'] ?? [],
+                'sales_hpp_metrics' => $userPrivileges['sales_hpp_metrics'] ?? [],
             ],
         ]);
     }
@@ -110,6 +111,7 @@ class PrivilegeAccessController extends Controller
             'kd_user' => ['required', 'string'],
             'menus' => ['required', 'array'],
             'dashboard_cards' => ['nullable', 'array'],
+            'sales_hpp_metrics' => ['nullable', 'array'],
         ]);
 
         $all = $this->loadPrivileges();
@@ -117,6 +119,9 @@ class PrivilegeAccessController extends Controller
         $all['databases'][$database]['users'][$validated['kd_user']] = [
             'menus' => $this->normalizeMenus($validated['menus']),
             'dashboard_cards' => $validated['dashboard_cards'] ?? [],
+            'sales_hpp_metrics' => collect(['total_sales', 'sales', 'hpp', 'biaya', 'gross_profit', 'net_profit'])
+                ->mapWithKeys(fn ($key) => [$key => (bool) ($validated['sales_hpp_metrics'][$key] ?? false)])
+                ->all(),
             'updated_at' => now()->format('Y-m-d H:i:s'),
         ];
 

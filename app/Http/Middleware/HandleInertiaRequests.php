@@ -89,6 +89,7 @@ class HandleInertiaRequests extends Middleware
         $userData = null;
         $menuAccess = null;
         $dashboardCardAccess = null;
+        $dashboardMetricAccess = null;
         $hasPrivileges = false;
         if ($authUser) {
             $kdUser = $authUser->kd_user ?? null;
@@ -112,6 +113,9 @@ class HandleInertiaRequests extends Middleware
                                 && is_array($userPrivileges['dashboard_cards'])) {
                                 $dashboardCardAccess = $userPrivileges['dashboard_cards'];
                             }
+                            if (isset($userPrivileges['sales_hpp_metrics']) && is_array($userPrivileges['sales_hpp_metrics'])) {
+                                $dashboardMetricAccess = $userPrivileges['sales_hpp_metrics'];
+                            }
                         }
                     }
                 }
@@ -134,6 +138,7 @@ class HandleInertiaRequests extends Middleware
                 'database_label' => $databaseLabel,
                 'menu_access' => $menuAccess,
                 'dashboard_card_access' => $dashboardCardAccess,
+                'dashboard_metric_access' => $dashboardMetricAccess,
                 'has_privileges' => $hasPrivileges,
             ];
         } else {

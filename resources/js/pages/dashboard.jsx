@@ -446,6 +446,12 @@ export default function Dashboard({
             dashboardCardAccess[key] === true,
         [dashboardCardAccess],
     );
+    const dashboardMetricAccess = auth?.user?.dashboard_metric_access ?? null;
+    const canViewSalesMetric = (key) => dashboardMetricAccess == null
+        ? canViewCard('sales_hpp')
+        : dashboardMetricAccess[key] === true;
+    const canViewAnySalesMetric = ['total_sales', 'sales', 'hpp', 'biaya', 'gross_profit', 'net_profit'].some(canViewSalesMetric);
+    const canViewSalesHppCard = canViewCard('sales_hpp') || canViewAnySalesMetric;
     const hasAnyDashboardCard = useMemo(
         () => dashboardCardKeys.some(canViewCard),
         [canViewCard],
@@ -558,7 +564,7 @@ export default function Dashboard({
     const salesHppRequest = useCachedRequest({
         key: `salesHpp:v3:${salesHppRange}`,
         enabled:
-            canViewCard('sales_hpp') &&
+            canViewSalesHppCard && canViewAnySalesMetric &&
             (salesHppView.inView || prefetchPriorityCards),
         ttlMs: 0,
         initialData:
@@ -731,7 +737,12 @@ export default function Dashboard({
 
     // Sales HPP derived calculations
     const salesHppDerived = useMemo(() => {
-        const series = salesHppData?.series || [];
+        const series = (salesHppData?.series || []).map((item) => ({
+            ...item,
+            sales: canViewSalesMetric('sales') ? Number(item.sales ?? 0) : 0,
+            hpp: canViewSalesMetric('hpp') ? Number(item.hpp ?? 0) : 0,
+            biaya: canViewSalesMetric('biaya') ? Number(item.biaya ?? 0) : 0,
+        }));
         const max = Math.max(
             1,
             ...series.map((d) =>
@@ -742,20 +753,25 @@ export default function Dashboard({
                 ),
             ),
         );
-        const totalSales = series.reduce(
+        const computedSales = series.reduce(
             (sum, item) => sum + Number(item.sales ?? 0),
             0,
         );
-        const totalHpp = series.reduce(
+        const computedHpp = series.reduce(
             (sum, item) => sum + Number(item.hpp ?? 0),
             0,
         );
-        const totalBiaya = series.reduce(
+        const computedBiaya = series.reduce(
             (sum, item) => sum + Number(item.biaya ?? 0),
             0,
         );
-        const grossProfit = totalSales - totalHpp;
-        const profitAfterBiaya = grossProfit - totalBiaya;
+        const grossProfit = computedSales - computedHpp;
+        const profitAfterBiaya = grossProfit - computedBiaya;
+        const totalSales = canViewSalesMetric('sales') ? computedSales : 0;
+        const totalHpp = canViewSalesMetric('hpp') ? computedHpp : 0;
+        const totalBiaya = canViewSalesMetric('biaya') ? computedBiaya : 0;
+        const visibleGrossProfit = canViewSalesMetric('gross_profit') ? grossProfit : 0;
+        const visibleNetProfit = canViewSalesMetric('net_profit') ? profitAfterBiaya : 0;
         const grossMarginPct =
             totalSales > 0 ? (grossProfit / totalSales) * 100 : 0;
         const profitAfterBiayaPct =
@@ -766,13 +782,13 @@ export default function Dashboard({
             totalSales,
             totalHpp,
             totalBiaya,
-            grossProfit,
-            profitAfterBiaya,
-            grossMarginPct,
-            profitAfterBiayaPct,
+            grossProfit: visibleGrossProfit,
+            profitAfterBiaya: visibleNetProfit,
+            grossMarginPct: canViewSalesMetric('gross_profit') ? grossMarginPct : 0,
+            profitAfterBiayaPct: canViewSalesMetric('net_profit') ? profitAfterBiayaPct : 0,
             currentMonth: salesHppData?.current_month ?? null,
         };
-    }, [salesHppData]);
+    }, [salesHppData, dashboardMetricAccess]);
 
     const currentMonthInfo = useMemo(() => {
         const cm = currentMonthSalesHpp || salesHppDerived.currentMonth;
@@ -940,7 +956,7 @@ export default function Dashboard({
                 {/* ─── 2. Executive KPI Bento Grid ─────────────────────────────────── */}
                 <div className="grid gap-4 sm:gap-5 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4">
                     {/* KPI 1: Penjualan */}
-                    <motion.div
+                    {canViewSalesMetric('total_sales') && <motion.div
                         initial={{ opacity: 0, y: 16 }}
                         animate={{ opacity: 1, y: 0 }}
                         transition={{ duration: 0.4, delay: 0.05 }}
@@ -992,10 +1008,10 @@ export default function Dashboard({
                                 fallbackValue={currentMonthInfo.sales}
                             />
                         </div>
-                    </motion.div>
+                    </motion.div>}
 
                     {/* KPI 2: Likuiditas Kas */}
-                    <motion.div
+                    {canViewCard('saldo') && <motion.div
                         initial={{ opacity: 0, y: 16 }}
                         animate={{ opacity: 1, y: 0 }}
                         transition={{ duration: 0.4, delay: 0.1 }}
@@ -1026,10 +1042,10 @@ export default function Dashboard({
                                 fallbackValue={totalSaldoKas}
                             />
                         </div>
-                    </motion.div>
+                    </motion.div>}
 
                     {/* KPI 3: Piutang Usaha */}
-                    <motion.div
+                    {canViewCard('receivable_payable') && <motion.div
                         initial={{ opacity: 0, y: 16 }}
                         animate={{ opacity: 1, y: 0 }}
                         transition={{ duration: 0.4, delay: 0.15 }}
@@ -1064,10 +1080,10 @@ export default function Dashboard({
                                 fallbackValue={Number(piutangData?.total ?? 0)}
                             />
                         </div>
-                    </motion.div>
+                    </motion.div>}
 
                     {/* KPI 4: Hutang Usaha & Working Capital */}
-                    <motion.div
+                    {canViewCard('receivable_payable') && <motion.div
                         initial={{ opacity: 0, y: 16 }}
                         animate={{ opacity: 1, y: 0 }}
                         transition={{ duration: 0.4, delay: 0.2 }}
@@ -1102,11 +1118,11 @@ export default function Dashboard({
                                 fallbackValue={Number(hutangData?.total ?? 0)}
                             />
                         </div>
-                    </motion.div>
+                    </motion.div>}
                 </div>
 
                 {/* ─── 3. Full-Width Flagship: Penjualan, HPP & Laba Intelligence ──── */}
-                {canViewCard('sales_hpp') && (
+                {canViewSalesHppCard && canViewAnySalesMetric && (
                     <motion.div
                         ref={salesHppView.ref}
                         initial={{ opacity: 0, y: 18 }}
@@ -1208,8 +1224,8 @@ export default function Dashboard({
                         </div>
 
                         {/* Financial Metrics Strip */}
-                        <div className="mt-5 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
-                            <div className="rounded-2xl border border-sidebar-border/60 bg-muted/20 p-3.5 hover:border-emerald-500/30 transition-colors">
+                                <div className="mt-5 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
+                            {canViewSalesMetric('total_sales') && <div className="rounded-2xl border border-sidebar-border/60 bg-muted/20 p-3.5 hover:border-emerald-500/30 transition-colors">
                                 <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
                                     Total Penjualan
                                 </div>
@@ -1219,9 +1235,9 @@ export default function Dashboard({
                                 >
                                     Rp {formatNumber(salesHppDerived.totalSales)}
                                 </div>
-                            </div>
+                            </div>}
 
-                            <div className="rounded-2xl border border-sidebar-border/60 bg-muted/20 p-3.5 hover:border-sky-500/30 transition-colors">
+                            {canViewSalesMetric('hpp') && <div className="rounded-2xl border border-sidebar-border/60 bg-muted/20 p-3.5 hover:border-sky-500/30 transition-colors">
                                 <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
                                     Total HPP
                                 </div>
@@ -1231,9 +1247,9 @@ export default function Dashboard({
                                 >
                                     Rp {formatNumber(salesHppDerived.totalHpp)}
                                 </div>
-                            </div>
+                            </div>}
 
-                            <div className="rounded-2xl border border-sidebar-border/60 bg-muted/20 p-3.5 hover:border-rose-500/30 transition-colors">
+                            {canViewSalesMetric('biaya') && <div className="rounded-2xl border border-sidebar-border/60 bg-muted/20 p-3.5 hover:border-rose-500/30 transition-colors">
                                 <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
                                     Biaya Operasional
                                 </div>
@@ -1243,9 +1259,9 @@ export default function Dashboard({
                                 >
                                     Rp {formatNumber(salesHppDerived.totalBiaya)}
                                 </div>
-                            </div>
+                            </div>}
 
-                            <div className="rounded-2xl border border-sidebar-border/60 bg-muted/20 p-3.5 hover:border-sidebar-border transition-colors">
+                            {canViewSalesMetric('gross_profit') && <div className="rounded-2xl border border-sidebar-border/60 bg-muted/20 p-3.5 hover:border-sidebar-border transition-colors">
                                 <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
                                     Laba Kotor (Gross)
                                 </div>
@@ -1258,9 +1274,9 @@ export default function Dashboard({
                                         ({formatPercent(salesHppDerived.grossMarginPct)})
                                     </span>
                                 </div>
-                            </div>
+                            </div>}
 
-                            <div className="col-span-2 sm:col-span-1 rounded-2xl border border-sidebar-border/60 bg-muted/20 p-3.5 hover:border-sidebar-border transition-colors">
+                            {canViewSalesMetric('net_profit') && <div className="col-span-2 sm:col-span-1 rounded-2xl border border-sidebar-border/60 bg-muted/20 p-3.5 hover:border-sidebar-border transition-colors">
                                 <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
                                     Laba Bersih (Net)
                                 </div>
@@ -1278,23 +1294,23 @@ export default function Dashboard({
                                         ({formatPercent(salesHppDerived.profitAfterBiayaPct)})
                                     </span>
                                 </div>
-                            </div>
+                            </div>}
                         </div>
 
                         {/* Chart Legend */}
                         <div className="mt-5 flex items-center justify-end gap-5 text-xs font-semibold text-muted-foreground">
-                            <div className="flex items-center gap-2">
+                            {canViewSalesMetric('sales') && <div className="flex items-center gap-2">
                                 <span className="size-3 rounded-full bg-emerald-500 shadow-xs shadow-emerald-500/50" />
                                 <span>Sales (Pendapatan)</span>
-                            </div>
-                            <div className="flex items-center gap-2">
+                            </div>}
+                            {canViewSalesMetric('hpp') && <div className="flex items-center gap-2">
                                 <span className="size-3 rounded-full bg-sky-500 shadow-xs shadow-sky-500/50" />
                                 <span>HPP (Harga Pokok)</span>
-                            </div>
-                            <div className="flex items-center gap-2">
+                            </div>}
+                            {canViewSalesMetric('biaya') && <div className="flex items-center gap-2">
                                 <span className="size-3 rounded-full bg-rose-500 shadow-xs shadow-rose-500/50" />
                                 <span>Biaya Operasional</span>
-                            </div>
+                            </div>}
                         </div>
 
                         {/* Chart Render Area */}
@@ -1432,8 +1448,8 @@ export default function Dashboard({
                                         {/* Interactive Scrubbing Dots & Value Labels */}
                                         {splineData.coords.map((c, i) => {
                                             const showSales = c.sales > 0;
-                                            const showHpp = c.hpp > 0;
-                                            const showBiaya = c.biaya > 0;
+                                            const showHpp = canViewSalesMetric('hpp') && c.hpp > 0;
+                                        const showBiaya = canViewSalesMetric('biaya') && c.biaya > 0;
                                             const colWidth = splineData.usableWidth / Math.max(splineData.coords.length, 1);
 
                                             return (
@@ -1499,13 +1515,13 @@ export default function Dashboard({
                                                         strokeWidth="1.5"
                                                         className="transition-transform group-hover/node:scale-125"
                                                     />
-                                                    {showHpp && Math.abs(c.hy - c.sy) > 18 && (
+                                                    {showHpp && (
                                                         <text
                                                             x={c.x}
-                                                            y={c.hy > c.sy ? c.hy + 13 : c.hy - 7}
+                                                            y={c.hy >= c.sy ? c.hy + 14 : c.hy - 11}
                                                             textAnchor="middle"
                                                             className="fill-sky-600 dark:fill-sky-400 font-black select-none pointer-events-none drop-shadow-xs"
-                                                            style={{ fontSize: '9px', fontWeight: 800 }}
+                                                            style={{ fontSize: '9px', fontWeight: 800, paintOrder: 'stroke', stroke: 'var(--background)', strokeWidth: 3, strokeLinejoin: 'round' }}
                                                         >
                                                             {formatCompactNumber(c.hpp)}
                                                         </text>
@@ -1618,7 +1634,7 @@ export default function Dashboard({
                                                     </div>
 
                                                     {/* HPP Bar */}
-                                                    <div className="flex flex-col items-center flex-1 h-full justify-end min-w-0">
+                                                    {canViewSalesMetric('hpp') && <div className="flex flex-col items-center flex-1 h-full justify-end min-w-0">
                                                         <span
                                                             className="text-[9px] font-black text-sky-600 dark:text-sky-400 mb-1 leading-none tabular-nums truncate max-w-full"
                                                             title={`HPP: Rp ${formatNumber(hVal)}`}
@@ -1635,10 +1651,10 @@ export default function Dashboard({
                                                             }}
                                                             className="w-full rounded-t-md rounded-b-xs bg-gradient-to-t from-sky-600 to-cyan-400 shadow-xs shadow-sky-500/30 group-hover:brightness-110"
                                                         />
-                                                    </div>
+                                                    </div>}
 
                                                     {/* Biaya Bar */}
-                                                    <div className="flex flex-col items-center flex-1 h-full justify-end min-w-0">
+                                                    {canViewSalesMetric('biaya') && <div className="flex flex-col items-center flex-1 h-full justify-end min-w-0">
                                                         <span
                                                             className="text-[9px] font-black text-rose-600 dark:text-rose-400 mb-1 leading-none tabular-nums truncate max-w-full"
                                                             title={`Biaya: Rp ${formatNumber(bVal)}`}
@@ -1655,7 +1671,7 @@ export default function Dashboard({
                                                             }}
                                                             className="w-full rounded-t-md rounded-b-xs bg-gradient-to-t from-rose-600 to-rose-400 shadow-xs shadow-rose-500/30 group-hover:brightness-110"
                                                         />
-                                                    </div>
+                                                    </div>}
                                                 </div>
                                                 <span className="text-[11px] font-bold text-muted-foreground group-hover:text-foreground text-center truncate w-full transition-colors">
                                                     {item.label}
@@ -1711,25 +1727,25 @@ export default function Dashboard({
                                                             Rp {formatNumber(salesHppHover.sales)}
                                                         </span>
                                                     </div>
-                                                    <div className="flex items-center justify-between gap-3 text-sky-600 dark:text-sky-400">
+                                                    {canViewSalesMetric('hpp') && <div className="flex items-center justify-between gap-3 text-sky-600 dark:text-sky-400">
                                                         <span>HPP:</span>
                                                         <span className="font-black tabular-nums">
                                                             Rp {formatNumber(salesHppHover.hpp)}
                                                         </span>
-                                                    </div>
-                                                    <div className="flex items-center justify-between gap-3 text-rose-600 dark:text-rose-400">
+                                                    </div>}
+                                                    {canViewSalesMetric('biaya') && <div className="flex items-center justify-between gap-3 text-rose-600 dark:text-rose-400">
                                                         <span>Biaya Operasional:</span>
                                                         <span className="font-black tabular-nums">
                                                             Rp {formatNumber(salesHppHover.biaya)}
                                                         </span>
-                                                    </div>
-                                                    <div className="border-t border-sidebar-border/50 pt-2 mt-2 flex items-center justify-between gap-3 text-foreground font-bold">
+                                                    </div>}
+                                                    {canViewSalesMetric('gross_profit') && <div className="border-t border-sidebar-border/50 pt-2 mt-2 flex items-center justify-between gap-3 text-foreground font-bold">
                                                         <span>Laba Kotor:</span>
                                                         <span className="tabular-nums">
                                                             Rp {formatNumber(salesHppHover.sales - salesHppHover.hpp)}
                                                         </span>
-                                                    </div>
-                                                    <div className="flex items-center justify-between gap-3 text-muted-foreground font-semibold">
+                                                    </div>}
+                                                    {canViewSalesMetric('net_profit') && <div className="flex items-center justify-between gap-3 text-muted-foreground font-semibold">
                                                         <span>Laba Bersih:</span>
                                                         <span className="tabular-nums text-foreground">
                                                             Rp{' '}
@@ -1739,7 +1755,7 @@ export default function Dashboard({
                                                                 salesHppHover.biaya,
                                                             )}
                                                         </span>
-                                                    </div>
+                                                    </div>}
                                                 </div>
                                             </motion.div>
                                         );

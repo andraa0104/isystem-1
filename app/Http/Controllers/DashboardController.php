@@ -67,6 +67,39 @@ class DashboardController
         'user_note',
     ];
 
+    private const SALES_HPP_METRIC_KEYS = ['total_sales', 'sales', 'hpp', 'biaya', 'gross_profit', 'net_profit'];
+
+    private function isDashboardAdmin(Request $request): bool
+    {
+        $user = $request->user();
+        $level = $user?->tingkat ?? $user?->level ?? null;
+        return is_string($level) && strtolower(trim($level)) === 'admin';
+    }
+
+    private function salesHppMetricAccess(Request $request): ?array
+    {
+        $kdUser = $request->user()?->kd_user;
+        if (! $kdUser || ! Storage::disk('local')->exists('privileges.json')) return null;
+        $decoded = json_decode(Storage::disk('local')->get('privileges.json'), true);
+        if (! is_array($decoded)) return null;
+        $database = $request->session()->get('tenant.database') ?? $request->cookie('tenant_database');
+        $access = $decoded['databases'][$database]['users'][$kdUser]['sales_hpp_metrics']
+            ?? $decoded['users'][$kdUser]['sales_hpp_metrics'] ?? null;
+        if (is_array($access)) return $access;
+        $cards = $decoded['databases'][$database]['users'][$kdUser]['dashboard_cards']
+            ?? $decoded['users'][$kdUser]['dashboard_cards'] ?? null;
+        return is_array($cards) && ($cards['sales_hpp'] ?? false)
+            ? array_fill_keys(self::SALES_HPP_METRIC_KEYS, true)
+            : array_fill_keys(self::SALES_HPP_METRIC_KEYS, false);
+    }
+
+    private function canViewSalesHppMetric(Request $request, string $metric): bool
+    {
+        if ($this->isDashboardAdmin($request)) return true;
+        $access = $this->salesHppMetricAccess($request);
+        return $access !== null && (bool) ($access[$metric] ?? false);
+    }
+
     private function dashboardCardAccess(Request $request): ?array
     {
         $kdUser = $request->user()?->kd_user;
@@ -692,7 +725,9 @@ class DashboardController
 
     public function getSalesHppStats(Request $request, $period = null)
     {
-        $this->authorizeDashboardCard($request, 'sales_hpp');
+        abort_unless($this->isDashboardAdmin($request)
+            || ($this->canViewDashboardCard($request, 'sales_hpp')
+                && collect(self::SALES_HPP_METRIC_KEYS)->contains(fn ($metric) => $this->canViewSalesHppMetric($request, $metric))), 403);
 
         // Prioritize route param -> query param -> default
         if (! $period) {
@@ -705,6 +740,15 @@ class DashboardController
         }
 
         $stats = $this->getSalesHppStatsData($period, $group);
+
+        foreach (self::SALES_HPP_METRIC_KEYS as $metric) {
+            if (! $this->isDashboardAdmin($request) && ! $this->canViewSalesHppMetric($request, $metric)) {
+                foreach ($stats['series'] as &$row) unset($row[$metric]);
+                unset($row);
+                unset($stats['summary'][$metric.'_total']);
+                if (isset($stats['current_month'])) unset($stats['current_month'][$metric]);
+            }
+        }
 
         return response()->json($stats);
     }

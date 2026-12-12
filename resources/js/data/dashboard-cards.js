@@ -5,11 +5,11 @@ export const dashboardCards = [
     },
     {
         key: 'saldo',
-        title: 'Saldo Kas',
+        title: 'Kas & Bank Liquid',
     },
     {
         key: 'receivable_payable',
-        title: 'Piutang & Hutang Usaha',
+        title: 'Piutang Pelanggan & Hutang Supplier',
     },
     {
         key: 'stock_summary',
