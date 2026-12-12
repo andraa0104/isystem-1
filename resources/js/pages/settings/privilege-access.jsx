@@ -196,8 +196,13 @@ export default function PrivilegeAccess() {
             })
             .then((data) => {
                 setMenuAccess(data?.data?.menus ?? {});
-                setDashboardCardAccess(data?.data?.dashboard_cards ?? {});
-                setSalesHppMetricAccess(data?.data?.sales_hpp_metrics ?? {});
+                const cards = data?.data?.dashboard_cards ?? {};
+                const metrics = data?.data?.sales_hpp_metrics ?? {};
+                setDashboardCardAccess(cards);
+                setSalesHppMetricAccess({
+                    ...metrics,
+                    total_sales: !!(metrics.total_sales || cards.total_sales),
+                });
             })
             .catch(() => {
                 setMenuAccess({});
@@ -222,7 +227,12 @@ export default function PrivilegeAccess() {
                 kd_user: selectedUser.kd_user,
                 menus: menuAccess,
                 dashboard_cards: dashboardCardAccess,
-                sales_hpp_metrics: salesHppMetricAccess,
+                sales_hpp_metrics: {
+                    ...salesHppMetricAccess,
+                    // "Total Penjualan" dicentang di grup Dashboard Cards,
+                    // tetapi dashboard membaca izinnya dari sales_hpp_metrics.
+                    total_sales: !!dashboardCardAccess.total_sales,
+                },
             }),
         })
             .then((response) => {
