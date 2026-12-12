@@ -39,11 +39,15 @@ class PaymentCostController
 
         try {
             $result = DB::transaction(function () use ($payload) {
-                // Prefix from tenant DB name: dbsja -> SJA
+                // Prefix from tenant DB name: dbbbbs -> B3S, dbsja -> SJA (Left(UnitUsaha, 3))
                 $dbName = (string) DB::connection()->getDatabaseName();
-                $prefix = strtoupper(preg_replace('/^db/i', '', $dbName));
-                if ($prefix === '') {
-                    $prefix = 'UNK';
+                if (strtolower($dbName) === 'dbbbbs') {
+                    $prefix = 'B3S';
+                } else {
+                    $prefix = strtoupper(substr(preg_replace('/^db/i', '', $dbName), 0, 3));
+                    if ($prefix === '') {
+                        $prefix = 'UNK';
+                    }
                 }
 
                 $codePrefix = $prefix . '/PC/';
@@ -56,25 +60,27 @@ class PaymentCostController
                     ->first();
 
                 $lastNum = 0;
-                $padWidth = 7;
+                $padWidth = 8;
                 if ($last && isset($last->Kode_Bayar)) {
                     $parts = explode('/', (string) $last->Kode_Bayar);
-                    $numStr = (string) end($parts);
-                    $numStr = trim($numStr);
+                    $numStr = trim((string) end($parts));
                     if ($numStr === '' || !ctype_digit($numStr)) {
                         throw new \RuntimeException('Format Kode_Bayar terakhir tidak valid: ' . (string) $last->Kode_Bayar);
                     }
-                    $padWidth = strlen($numStr);
+                    $padWidth = max(8, strlen($numStr));
                     $lastNum = (int) $numStr;
                 }
                 $nextNum = $lastNum + 1;
                 $kodeBayar = $codePrefix . str_pad((string) $nextNum, $padWidth, '0', STR_PAD_LEFT);
 
                 $tglBayar = (string) $payload['tgl_bayar']; // Y-m-d
-                $tglPosting = now()->toDateString(); // date column
+                $tglPosting = now()->toDateString(); // Y-m-d
 
+                // Sesuai VB6 cmdSimpan_Click:
+                // Total = jumlah biaya, Bayar = 0, Sisa = jumlah biaya, Status = 'T'
                 $rows = [];
                 foreach ($payload['items'] as $idx => $it) {
+                    $jumlah = (int) round((float) $it['jumlah']);
                     $rows[] = [
                         'Kode_Bayar' => $kodeBayar,
                         'No' => $idx + 1,
@@ -82,9 +88,9 @@ class PaymentCostController
                         'Tgl_Posting' => $tglPosting,
                         'Keterangan' => (string) $it['keterangan'],
                         'Penanggung' => (string) $it['penanggung'],
-                        'Total' => (int) round((float) ($it['tagihan'] ?? 0)),
-                        'Bayar' => (int) round((float) $it['jumlah']),
-                        'Sisa' => (int) round((float) ($it['sisaBayarSekarang'] ?? 0)),
+                        'Total' => $jumlah,
+                        'Bayar' => 0,
+                        'Sisa' => $jumlah,
                         'beban_akun' => (string) $it['alokasi'],
                         'noduk_beban' => (string) $it['dok'],
                         'Status' => 'T',
@@ -93,30 +99,30 @@ class PaymentCostController
 
                 DB::table('tb_bayar')->insert($rows);
 
-                // Update source docs (BKP/BKJ) based on dokumen beban
+                // Sesuai VB6: increment pembayaran/jumlah_bayar & kurangi sisa pada BKP/BKJ
                 foreach ($payload['items'] as $it) {
-                    $dok = (string) $it['dok'];
-                    $bayar = (float) $it['jumlah'];
-                    $sisaNow = (float) ($it['sisaBayarSekarang'] ?? 0);
-
-                    if (Schema::hasTable('tb_biayakirimbeli') && str_contains($dok, 'BKP')) {
-                        DB::table('tb_biayakirimbeli')
-                            ->where('no_bkp', $dok)
-                            ->update([
-                                'pembayaran' => (int) round($bayar),
-                                'sisa' => (int) round($sisaNow),
-                            ]);
+                    $dok = trim((string) $it['dok']);
+                    $jumlah = (int) round((float) $it['jumlah']);
+                    if ($dok === '' || $jumlah <= 0) {
                         continue;
                     }
 
-                    if (Schema::hasTable('tb_biayakirimjual') && str_contains($dok, 'BKJ')) {
+                    if (Schema::hasTable('tb_biayakirimbeli')) {
+                        DB::table('tb_biayakirimbeli')
+                            ->where('no_bkp', $dok)
+                            ->update([
+                                'pembayaran' => DB::raw('COALESCE(pembayaran, 0) + ' . $jumlah),
+                                'sisa' => DB::raw('COALESCE(sisa, 0) - ' . $jumlah),
+                            ]);
+                    }
+
+                    if (Schema::hasTable('tb_biayakirimjual')) {
                         DB::table('tb_biayakirimjual')
                             ->where('no_bkj', $dok)
                             ->update([
-                                'jumlah_bayar' => (int) round($bayar),
-                                'sisa' => (int) round($sisaNow),
+                                'jumlah_bayar' => DB::raw('COALESCE(jumlah_bayar, 0) + ' . $jumlah),
+                                'sisa' => DB::raw('COALESCE(sisa, 0) - ' . $jumlah),
                             ]);
-                        continue;
                     }
                 }
 
@@ -124,7 +130,7 @@ class PaymentCostController
             });
 
             return redirect()->route('pembayaran.payment-cost.index')
-                ->with('success', 'Berhasil menyimpan Payment Cost: ' . $result['kode_bayar']);
+                ->with('success', 'Data Tersimpan: ' . $result['kode_bayar']);
         } catch (\Throwable $e) {
             return redirect()->back()->with('error', $e->getMessage());
         }
@@ -235,10 +241,16 @@ class PaymentCostController
 
         $query = DB::table('tb_bayar');
 
+        // Sesuai VB6 cmbKategoriStatus_Click:
+        // belum = sisa > 0 | sudah = sisa = 0 | belum_pdb = sisa = 0 and status = 'T' | all = sisa >= 0
         if ($filter === 'belum') {
-            $query->whereRaw("TRIM(COALESCE(beban_akun,'')) <> ''");
+            $query->where('Sisa', '>', 0);
         } elseif ($filter === 'sudah') {
-            $query->whereRaw("TRIM(COALESCE(beban_akun,'')) = ''");
+            $query->where('Sisa', '=', 0);
+        } elseif ($filter === 'belum_pdb') {
+            $query->where('Sisa', '=', 0)->where('Status', 'T');
+        } else {
+            $query->where('Sisa', '>=', 0);
         }
 
         if ($period === 'today') {

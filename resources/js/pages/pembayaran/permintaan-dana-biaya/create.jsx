@@ -60,6 +60,17 @@ const toNumber = (value) => {
     return Number.isNaN(number) ? 0 : number;
 };
 
+const parseRibuanInput = (value) => {
+    const digits = String(value ?? '').replace(/\D/g, '');
+    return digits === '' ? 0 : Number(digits);
+};
+
+const formatRibuanInput = (value) => {
+    const digits = String(value ?? '').replace(/\D/g, '');
+    if (digits === '') return '';
+    return new Intl.NumberFormat('id-ID').format(Number(digits));
+};
+
 const todayISO = () => {
     const d = new Date();
     const yyyy = d.getFullYear();
@@ -165,11 +176,20 @@ export default function PermintaanDanaBiayaCreate() {
             });
             return;
         }
-        const j = toNumber(jumlah);
+        const j = parseRibuanInput(jumlah);
         if (!j || j <= 0) {
             await Swal.fire({
                 icon: 'warning',
                 title: 'Jumlah wajib lebih dari 0.',
+            });
+            return;
+        }
+        const maxBayar = selectedPayCost ? toNumber(selectedPayCost.sum_bayar) : null;
+        if (maxBayar !== null && j > maxBayar) {
+            await Swal.fire({
+                icon: 'warning',
+                title: 'Jumlah melebihi batas',
+                text: `Maksimal jumlah sesuai dana yang sudah dibayar pada Pay Cost adalah ${formatRupiah(maxBayar)}.`,
             });
             return;
         }
@@ -250,7 +270,7 @@ export default function PermintaanDanaBiayaCreate() {
             toNumber(row?.sum_sisa) > 0
                 ? toNumber(row?.sum_sisa)
                 : toNumber(row?.sum_total);
-        setJumlah(suggested ? String(suggested) : '');
+        setJumlah(suggested ? formatRibuanInput(String(Math.floor(suggested))) : '');
         setPayOpen(false);
     };
 
@@ -377,17 +397,37 @@ export default function PermintaanDanaBiayaCreate() {
                                     />
                                 </div>
                                 <div className="space-y-2">
-                                    <div className="text-xs text-muted-foreground">
-                                        Jumlah
+                                    <div className="flex items-center justify-between text-xs text-muted-foreground">
+                                        <span>Jumlah</span>
+                                        {selectedPayCost && (
+                                            <span>
+                                                Maks:{' '}
+                                                {formatRupiah(
+                                                    selectedPayCost.sum_bayar,
+                                                )}
+                                            </span>
+                                        )}
                                     </div>
                                     <Input
                                         value={jumlah}
-                                        onChange={(e) =>
-                                            setJumlah(e.target.value)
-                                        }
+                                        onChange={(e) => {
+                                            const rawDigits = e.target.value.replace(/\D/g, '');
+                                            if (rawDigits === '') {
+                                                setJumlah('');
+                                                return;
+                                            }
+                                            let num = Number(rawDigits);
+                                            if (selectedPayCost) {
+                                                const maxVal = toNumber(selectedPayCost.sum_bayar);
+                                                if (num > maxVal) {
+                                                    num = maxVal;
+                                                }
+                                            }
+                                            setJumlah(formatRibuanInput(String(Math.floor(num))));
+                                        }}
                                         placeholder="0"
                                         className="h-12 text-right text-base"
-                                        inputMode="decimal"
+                                        inputMode="numeric"
                                     />
                                 </div>
                             </div>

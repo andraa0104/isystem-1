@@ -10,6 +10,104 @@ use Carbon\Carbon;
 
 class PermintaanDanaOperasionalController
 {
+    private function resolveUnitPrefix(): string
+    {
+        $dbName = (string) DB::connection()->getDatabaseName();
+        if (strtolower($dbName) === 'dbbbbs') {
+            return 'B3S';
+        }
+        $prefix = strtoupper(preg_replace('/^db/i', '', $dbName));
+        return $prefix !== '' ? $prefix : 'UNK';
+    }
+
+    private function fetchKasSaldos(): array
+    {
+        $kasTunai = 0.0;
+        $bank1 = 0.0;
+        $bank2 = 0.0;
+
+        if (!Schema::hasTable('tb_kas')) {
+            return [
+                'kas_tunai' => 0.0,
+                'bank1' => 0.0,
+                'bank2' => 0.0,
+                'kas_bank' => 0.0,
+                'total_kas' => 0.0,
+            ];
+        }
+
+        $rows = DB::select("
+            SELECT t1.kode_voucher, t1.saldo
+            FROM tb_kas t1
+            INNER JOIN (
+                SELECT SUBSTRING_INDEX(SUBSTRING_INDEX(kode_voucher,'/',2),'/',-1) AS jenis,
+                       MAX(CAST(SUBSTRING_INDEX(kode_voucher,'/',-1) AS UNSIGNED)) AS nomor
+                FROM tb_kas
+                GROUP BY jenis
+            ) t2
+              ON SUBSTRING_INDEX(SUBSTRING_INDEX(t1.kode_voucher,'/',2),'/',-1) = t2.jenis
+             AND CAST(SUBSTRING_INDEX(t1.kode_voucher,'/',-1) AS UNSIGNED) = t2.nomor
+            ORDER BY t2.jenis
+        ");
+
+        foreach ($rows as $row) {
+            $voucher = (string) ($row->kode_voucher ?? '');
+            $parts = explode('/', $voucher);
+            $jenis = isset($parts[1]) ? strtoupper(trim($parts[1])) : '';
+            $saldo = (float) ($row->saldo ?? 0);
+
+            if ($jenis === 'CV') {
+                $kasTunai = $saldo;
+            } elseif ($jenis === 'BV') {
+                $bank1 = $saldo;
+            } elseif ($jenis === 'SC') {
+                $bank2 = $saldo;
+            }
+        }
+
+        return [
+            'kas_tunai' => $kasTunai,
+            'bank1' => $bank1,
+            'bank2' => $bank2,
+            'kas_bank' => $bank1 + $bank2,
+            'total_kas' => $kasTunai + $bank1 + $bank2,
+        ];
+    }
+
+    private function fetchCounterSaldos(bool $lock = false): array
+    {
+        $saldoPdo = 0.0;
+        $saldoPdb = 0.0;
+        $hasCounter = false;
+
+        if (Schema::hasTable('tb_counter')) {
+            $q = DB::table('tb_counter')
+                ->whereIn('nama_tabel', ['saldo_pdo', 'saldo_pdb'])
+                ->select(['nama_tabel', 'nomor_terakhir']);
+            if ($lock) {
+                $q->lockForUpdate();
+            }
+            $rows = $q->get();
+            if ($rows->isNotEmpty()) {
+                $hasCounter = true;
+                foreach ($rows as $r) {
+                    $name = strtolower((string) ($r->nama_tabel ?? ''));
+                    if ($name === 'saldo_pdo') {
+                        $saldoPdo = (float) ($r->nomor_terakhir ?? 0);
+                    } elseif ($name === 'saldo_pdb') {
+                        $saldoPdb = (float) ($r->nomor_terakhir ?? 0);
+                    }
+                }
+            }
+        }
+
+        return [
+            'saldo_pdo' => $saldoPdo,
+            'saldo_pdb' => $saldoPdb,
+            'has_counter' => $hasCounter,
+        ];
+    }
+
     public function index()
     {
         return Inertia::render('pembayaran/permintaan-dana-operasional/index');
@@ -71,6 +169,7 @@ class PermintaanDanaOperasionalController
 
         $total = (clone $query)->count();
 
+        $hasSisaPdo = Schema::hasColumn('tb_kdpdo', 'sisa_pdo');
         $query->select([
             'no_pdo',
             'posting_date',
@@ -78,7 +177,9 @@ class PermintaanDanaOperasionalController
             'kas_tunai',
             'jumlah_pdo',
             'jumlah_ditransfer',
-            'sisa_pdo',
+            $hasSisaPdo
+                ? 'sisa_pdo'
+                : DB::raw('(COALESCE(jumlah_pdo, 0) - COALESCE(jumlah_ditransfer, 0)) as sisa_pdo'),
         ])->orderByDesc('no_pdo');
 
         if ($pageSize !== 'all') {
@@ -101,7 +202,7 @@ class PermintaanDanaOperasionalController
         $page = max(1, (int) $pageRaw);
         $pageSize = $pageSizeRaw === 'all' ? 'all' : max(1, (int) $pageSizeRaw);
 
-        $query = DB::table('tb_pdo')->where('no_pdo', $noPdo);
+        $query = DB::table('tb_pdo')->whereRaw('TRIM(no_pdo) = ?', [trim($noPdo)]);
 
         if ($search !== '') {
             $query->where(function ($q) use ($search) {
@@ -112,6 +213,7 @@ class PermintaanDanaOperasionalController
 
         $total = (clone $query)->count();
 
+        $hasRemark = Schema::hasColumn('tb_pdo', 'remark');
         $query->select([
             'no_pdo',
             'posting_date',
@@ -124,7 +226,7 @@ class PermintaanDanaOperasionalController
             'tgl_bayar',
             'pdo_now',
             'lastend_pdo',
-            'remark',
+            $hasRemark ? 'remark' : DB::raw("'' as remark"),
         ])->orderByDesc('no_pdo');
 
         if ($pageSize !== 'all') {
@@ -149,9 +251,10 @@ class PermintaanDanaOperasionalController
 
         $query = DB::table('tb_kdinvin');
 
-        // Hanya tampilkan FI yang sudah penuh PDO (Jumlah_PDO = total)
-        if (Schema::hasColumn('tb_kdinvin', 'Jumlah_PDO') && Schema::hasColumn('tb_kdinvin', 'total')) {
-            $query->whereRaw('COALESCE(Jumlah_PDO, 0) = COALESCE(total, 0)');
+        // Sesuai VB6: tampilkan FI yang pembayarannya belum habis di-PDO (pembayaran > jumlah_pdo)
+        if (Schema::hasColumn('tb_kdinvin', 'pembayaran') && (Schema::hasColumn('tb_kdinvin', 'jumlah_pdo') || Schema::hasColumn('tb_kdinvin', 'Jumlah_PDO'))) {
+            $pdoCol = Schema::hasColumn('tb_kdinvin', 'jumlah_pdo') ? 'jumlah_pdo' : 'Jumlah_PDO';
+            $query->whereRaw("COALESCE(pembayaran, 0) > COALESCE({$pdoCol}, 0)");
         }
 
         if ($search !== '') {
@@ -231,6 +334,7 @@ class PermintaanDanaOperasionalController
         }
 
         $payload = $request->validate([
+            'ket' => ['nullable', 'string'],
             'items' => ['required', 'array', 'min:1'],
             'items.*.no_fi' => ['required', 'string'],
             'items.*.no_inv' => ['nullable', 'string'],
@@ -239,7 +343,6 @@ class PermintaanDanaOperasionalController
             'items.*.vendor' => ['nullable', 'string'],
             'items.*.jumlah_inv' => ['nullable', 'numeric'],
             'items.*.jumlah_bayar' => ['nullable', 'numeric'],
-            // format dd.mm.yyyy (we store as string). Jika jumlah_bayar=0 boleh kosong (akan dipaksa jadi spasi).
             'items.*.tgl_bayar' => ['nullable', 'string'],
             'items.*.last_pdo' => ['nullable', 'numeric'],
             'items.*.pdo_now' => ['required', 'numeric'],
@@ -249,39 +352,112 @@ class PermintaanDanaOperasionalController
 
         try {
             $result = DB::transaction(function () use ($payload) {
-                $dbName = (string) DB::connection()->getDatabaseName();
-                $prefix = strtoupper(preg_replace('/^db/i', '', $dbName));
-                if ($prefix === '') {
-                    $prefix = 'UNK';
-                }
-
-                $codePrefix = $prefix . '.PDO-';
-                $last = DB::table('tb_pdo')
-                    ->select('no_pdo')
-                    ->where('no_pdo', 'like', $codePrefix . '%')
-                    ->orderByDesc('no_pdo')
-                    ->limit(1)
-                    ->lockForUpdate()
-                    ->first();
-
-                $lastNum = 0;
-                $padWidth = 7;
-                if ($last && isset($last->no_pdo)) {
-                    $str = (string) $last->no_pdo;
-                    $pos = strrpos($str, '-');
-                    $numStr = $pos === false ? '' : substr($str, $pos + 1);
-                    $numStr = trim((string) $numStr);
-                    if ($numStr === '' || !ctype_digit($numStr)) {
-                        throw new \RuntimeException('Format No PDO terakhir tidak valid: ' . $str);
-                    }
-                    $padWidth = strlen($numStr);
-                    $lastNum = (int) $numStr;
-                }
-                $nextNum = $lastNum + 1;
-                $noPdo = $codePrefix . str_pad((string) $nextNum, $padWidth, '0', STR_PAD_LEFT);
-
-                // posting_date diisi saat user klik simpan (format dd.mm.yyyy)
+                $prefix = $this->resolveUnitPrefix();
                 $postingDate = now()->format('d.m.Y');
+
+                $counters = $this->fetchCounterSaldos(true);
+                if (Schema::hasTable('tb_counter') && ! $counters['has_counter']) {
+                    throw new \RuntimeException('Data saldo tidak ditemukan!');
+                }
+
+                $kas = $this->fetchKasSaldos();
+                $totalPdoNow = 0.0;
+                foreach ($payload['items'] as $it) {
+                    $pdoNow = (float) $it['pdo_now'];
+                    if ($pdoNow < 0) {
+                        throw new \RuntimeException('PDO Now tidak boleh minus.');
+                    }
+                    $totalPdoNow += $pdoNow;
+                }
+
+                // Validasi VB6: SaldoPDO + SaldoPDB + TotalPDO + TotalKas <= 600.000.000
+                $kasPdo = $counters['saldo_pdo'] + $counters['saldo_pdb'] + $totalPdoNow + $kas['total_kas'];
+                if ($kasPdo > 600000000) {
+                    throw new \RuntimeException('Limit, batalkan sesuai kebutuhan !');
+                }
+
+                $hasKdpdo = Schema::hasTable('tb_kdpdo');
+                $hasKdpdoId = $hasKdpdo && Schema::hasColumn('tb_kdpdo', 'id');
+
+                if ($hasKdpdo && $hasKdpdoId) {
+                    $kdpdoInsert = [
+                        'no_pdo' => '',
+                        'posting_date' => $postingDate,
+                    ];
+                    if (Schema::hasColumn('tb_kdpdo', 'kas_bank')) {
+                        $kdpdoInsert['kas_bank'] = $kas['kas_bank'];
+                    }
+                    if (Schema::hasColumn('tb_kdpdo', 'kas_tunai')) {
+                        $kdpdoInsert['kas_tunai'] = $kas['kas_tunai'];
+                    }
+                    if (Schema::hasColumn('tb_kdpdo', 'jumlah_pdo')) {
+                        $kdpdoInsert['jumlah_pdo'] = $totalPdoNow;
+                    }
+                    if (Schema::hasColumn('tb_kdpdo', 'jumlah_ditransfer')) {
+                        $kdpdoInsert['jumlah_ditransfer'] = 0;
+                    }
+                    if (Schema::hasColumn('tb_kdpdo', 'ket')) {
+                        $kdpdoInsert['ket'] = (string) ($payload['ket'] ?? '');
+                    }
+                    if (Schema::hasColumn('tb_kdpdo', 'sisa_pdo')) {
+                        $kdpdoInsert['sisa_pdo'] = $totalPdoNow;
+                    }
+
+                    $insertedId = DB::table('tb_kdpdo')->insertGetId($kdpdoInsert);
+                    $noPdo = $prefix . '.PDO-' . str_pad((string) $insertedId, 7, '0', STR_PAD_LEFT);
+
+                    DB::table('tb_kdpdo')
+                        ->where('id', $insertedId)
+                        ->update(['no_pdo' => $noPdo]);
+                } else {
+                    $codePrefix = $prefix . '.PDO-';
+                    $last = DB::table('tb_pdo')
+                        ->select('no_pdo')
+                        ->where('no_pdo', 'like', $codePrefix . '%')
+                        ->orderByDesc('no_pdo')
+                        ->limit(1)
+                        ->lockForUpdate()
+                        ->first();
+
+                    $lastNum = 0;
+                    $padWidth = 7;
+                    if ($last && isset($last->no_pdo)) {
+                        $str = (string) $last->no_pdo;
+                        $pos = strrpos($str, '-');
+                        $numStr = $pos === false ? '' : trim(substr($str, $pos + 1));
+                        if ($numStr !== '' && ctype_digit($numStr)) {
+                            $padWidth = strlen($numStr);
+                            $lastNum = (int) $numStr;
+                        }
+                    }
+                    $noPdo = $codePrefix . str_pad((string) ($lastNum + 1), $padWidth, '0', STR_PAD_LEFT);
+
+                    if ($hasKdpdo) {
+                        $kdpdoInsert = [
+                            'no_pdo' => $noPdo,
+                            'posting_date' => $postingDate,
+                        ];
+                        if (Schema::hasColumn('tb_kdpdo', 'kas_bank')) {
+                            $kdpdoInsert['kas_bank'] = $kas['kas_bank'];
+                        }
+                        if (Schema::hasColumn('tb_kdpdo', 'kas_tunai')) {
+                            $kdpdoInsert['kas_tunai'] = $kas['kas_tunai'];
+                        }
+                        if (Schema::hasColumn('tb_kdpdo', 'jumlah_pdo')) {
+                            $kdpdoInsert['jumlah_pdo'] = $totalPdoNow;
+                        }
+                        if (Schema::hasColumn('tb_kdpdo', 'jumlah_ditransfer')) {
+                            $kdpdoInsert['jumlah_ditransfer'] = 0;
+                        }
+                        if (Schema::hasColumn('tb_kdpdo', 'ket')) {
+                            $kdpdoInsert['ket'] = (string) ($payload['ket'] ?? '');
+                        }
+                        if (Schema::hasColumn('tb_kdpdo', 'sisa_pdo')) {
+                            $kdpdoInsert['sisa_pdo'] = $totalPdoNow;
+                        }
+                        DB::table('tb_kdpdo')->updateOrInsert(['no_pdo' => $noPdo], $kdpdoInsert);
+                    }
+                }
 
                 $hasNoUrut = Schema::hasColumn('tb_pdo', 'no_urut');
                 $hasNoFi = Schema::hasColumn('tb_pdo', 'no_fi');
@@ -300,29 +476,20 @@ class PermintaanDanaOperasionalController
                 $rows = [];
                 foreach ($payload['items'] as $idx => $it) {
                     $pdoNow = (float) $it['pdo_now'];
-                    if ($pdoNow < 0) {
-                        throw new \RuntimeException('PDO Now tidak boleh minus.');
-                    }
-
                     $jumlahInv = (float) ($it['jumlah_inv'] ?? 0);
                     $jumlahBayar = (float) ($it['jumlah_bayar'] ?? 0);
 
-                    // Jika jumlah bayar = 0, tgl bayar isi spasi (kolom tidak boleh NULL)
-                    $tglBayarRaw = ' ';
-                    if ($jumlahBayar != 0.0) {
-                        $tglBayarRaw = trim((string) $it['tgl_bayar']);
-                        // normalize to dd.mm.yyyy
-                        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $tglBayarRaw) === 1) {
-                            $parts = explode('-', $tglBayarRaw);
-                            $tglBayarRaw = $parts[2] . '.' . $parts[1] . '.' . $parts[0];
-                        }
-                        if (preg_match('/^\d{2}\.\d{2}\.\d{4}$/', $tglBayarRaw) !== 1) {
-                            throw new \RuntimeException('Tgl Bayar wajib format dd.mm.yyyy.');
-                        }
+                    $tglBayarRaw = trim((string) ($it['tgl_bayar'] ?? ''));
+                    if ($tglBayarRaw !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $tglBayarRaw) === 1) {
+                        $parts = explode('-', $tglBayarRaw);
+                        $tglBayarRaw = $parts[2] . '.' . $parts[1] . '.' . $parts[0];
                     }
 
                     $lastPdo = (float) ($it['last_pdo'] ?? 0);
-                    $lastEnd = array_key_exists('lastend_pdo', $it) ? (float) $it['lastend_pdo'] : ($pdoNow + $jumlahBayar);
+                    // Sesuai VB6 HitungPDO: LastEndPDO = LastPDO + PDONow
+                    $lastEnd = array_key_exists('lastend_pdo', $it) && $it['lastend_pdo'] !== null
+                        ? (float) $it['lastend_pdo']
+                        : ($lastPdo + $pdoNow);
 
                     $row = [
                         'no_pdo' => $noPdo,
@@ -330,7 +497,7 @@ class PermintaanDanaOperasionalController
                     ];
 
                     if ($hasNoUrut) $row['no_urut'] = $idx + 1;
-                    if ($hasNoFi) $row['no_fi'] = (string) $it['no_fi'];
+                    if ($hasNoFi) $row['no_fi'] = trim((string) $it['no_fi']);
                     if ($hasNoInv) $row['no_inv'] = (string) ($it['no_inv'] ?? '');
                     if ($hasInvDate) $row['inv_date'] = (string) ($it['inv_date'] ?? '');
                     if ($hasRefPo) $row['ref_po'] = (string) ($it['ref_po'] ?? '');
@@ -348,61 +515,41 @@ class PermintaanDanaOperasionalController
 
                 DB::table('tb_pdo')->insert($rows);
 
-                // Update Jumlah_PDO in tb_kdinvin: add PDO Now per FI
-                if (Schema::hasColumn('tb_kdinvin', 'Jumlah_PDO')) {
+                // Update jumlah_pdo di tb_kdinvin: jumlah_pdo = jumlah_pdo + pdo_now
+                $pdoCol = Schema::hasColumn('tb_kdinvin', 'jumlah_pdo')
+                    ? 'jumlah_pdo'
+                    : (Schema::hasColumn('tb_kdinvin', 'Jumlah_PDO') ? 'Jumlah_PDO' : null);
+
+                if ($pdoCol !== null) {
                     foreach ($rows as $row) {
                         if (!isset($row['no_fi']) || !isset($row['pdo_now'])) {
                             continue;
                         }
-                        $noFi = (string) $row['no_fi'];
-                        $pdoNow = (float) $row['pdo_now'];
                         DB::table('tb_kdinvin')
-                            ->where('no_doc', $noFi)
+                            ->where('no_doc', (string) $row['no_fi'])
                             ->update([
-                                'Jumlah_PDO' => DB::raw('COALESCE(Jumlah_PDO, 0) + ' . (float) $pdoNow),
+                                $pdoCol => DB::raw("COALESCE({$pdoCol}, 0) + " . (float) $row['pdo_now']),
                             ]);
                     }
                 }
 
-                // Insert/update header tb_kdpdo (tanpa saldo kas bank/tunai, set 0 agar tidak NULL).
-                if (Schema::hasTable('tb_kdpdo')) {
-                    $sumJumlahInv = 0.0;
-                    $sumJumlahBayar = 0.0;
-                    $sumPdoNow = 0.0;
-
-                    foreach ($rows as $row) {
-                        $sumJumlahInv += (float) ($row['jumlah_inv'] ?? 0);
-                        $sumJumlahBayar += (float) ($row['jumlah_bayar'] ?? 0);
-                        $sumPdoNow += (float) ($row['pdo_now'] ?? 0);
-                    }
-
-                    $kdpdo = [
-                        'no_pdo' => $noPdo,
-                    ];
-
-                    // Kolom yang benar: posting_date (tanpa fallback).
-                    if (!Schema::hasColumn('tb_kdpdo', 'posting_date')) {
-                        throw new \RuntimeException('Kolom posting_date tidak ditemukan di tb_kdpdo.');
-                    }
-                    $kdpdo['posting_date'] = $postingDate;
-
-                    if (Schema::hasColumn('tb_kdpdo', 'kas_bank')) $kdpdo['kas_bank'] = 0;
-                    if (Schema::hasColumn('tb_kdpdo', 'kas_tunai')) $kdpdo['kas_tunai'] = 0;
-                    if (Schema::hasColumn('tb_kdpdo', 'jumlah_pdo')) $kdpdo['jumlah_pdo'] = $sumJumlahInv;
-                    if (Schema::hasColumn('tb_kdpdo', 'jumlah_ditransfer')) $kdpdo['jumlah_ditransfer'] = $sumJumlahBayar;
-                    if (Schema::hasColumn('tb_kdpdo', 'sisa_pdo')) $kdpdo['sisa_pdo'] = $sumPdoNow;
-
-                    DB::table('tb_kdpdo')->updateOrInsert(
-                        ['no_pdo' => $noPdo],
-                        $kdpdo
-                    );
+                // Update tb_counter untuk saldo_pdo sesuai VB6
+                if ($counters['has_counter']) {
+                    $nominalPdo = (int) round($totalPdoNow);
+                    $saldoPdoInt = (int) round($counters['saldo_pdo']);
+                    DB::table('tb_counter')
+                        ->where('nama_tabel', 'saldo_pdo')
+                        ->where('nomor_terakhir', $saldoPdoInt)
+                        ->update([
+                            'nomor_terakhir' => DB::raw('nomor_terakhir + ' . $nominalPdo),
+                        ]);
                 }
 
                 return ['no_pdo' => $noPdo];
             });
 
             return redirect()->route('pembayaran.permintaan-dana-operasional.index')
-                ->with('success', 'Berhasil menyimpan Permintaan Dana Operasional: ' . $result['no_pdo']);
+                ->with('success', 'Alhamdulillah, PDO Tersimpan: ' . $result['no_pdo']);
         } catch (\Throwable $e) {
             return redirect()->back()->with('error', $e->getMessage());
         }

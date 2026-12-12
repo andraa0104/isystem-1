@@ -21,9 +21,77 @@ class PermintaanDanaBiayaController
     {
         $tenantDb = (string) ($request->cookie('tenant_database') ?? $request->session()->get('tenant.database', ''));
         if ($tenantDb === '') return 'SJA';
+        if (strtolower($tenantDb) === 'dbbbbs') {
+            return 'B3S';
+        }
         // dbsja -> SJA, dbstg -> STG, etc.
         $trimmed = strtoupper(preg_replace('/^DB/i', '', $tenantDb));
         return $trimmed !== '' ? $trimmed : 'SJA';
+    }
+
+    private function fetchKasSaldoByCode(string $code): float
+    {
+        if (!Schema::hasTable('tb_kas')) {
+            return 0.0;
+        }
+
+        $maxVoucher = DB::table('tb_kas')
+            ->whereRaw('MID(Kode_Voucher, 5, 2) = ?', [$code])
+            ->max('Kode_Voucher');
+
+        if (! $maxVoucher) {
+            return 0.0;
+        }
+
+        $row = DB::table('tb_kas')
+            ->where('kode_voucher', $maxVoucher)
+            ->select('saldo')
+            ->first();
+
+        return (float) ($row->saldo ?? 0);
+    }
+
+    private function fetchLimitSaldos(bool $lockCounter = false): array
+    {
+        $saldoCV = $this->fetchKasSaldoByCode('CV');
+        $saldoBV = $this->fetchKasSaldoByCode('BV');
+        $saldoSC = $this->fetchKasSaldoByCode('SC');
+
+        $saldoPDO = 0.0;
+        $saldoPDB = 0.0;
+        $hasCounter = false;
+
+        if (Schema::hasTable('tb_counter')) {
+            $counterQuery = DB::table('tb_counter')
+                ->whereIn('nama_tabel', ['saldo_pdo', 'saldo_pdb'])
+                ->select(['nama_tabel', 'nomor_terakhir']);
+
+            if ($lockCounter) {
+                $counterQuery->lockForUpdate();
+            }
+
+            $counters = $counterQuery->get();
+            if ($counters->isNotEmpty()) {
+                $hasCounter = true;
+                foreach ($counters as $c) {
+                    $name = strtolower((string) ($c->nama_tabel ?? ''));
+                    if ($name === 'saldo_pdo') {
+                        $saldoPDO = (float) ($c->nomor_terakhir ?? 0);
+                    } elseif ($name === 'saldo_pdb') {
+                        $saldoPDB = (float) ($c->nomor_terakhir ?? 0);
+                    }
+                }
+            }
+        }
+
+        return [
+            'saldo_cv' => $saldoCV,
+            'saldo_bv' => $saldoBV,
+            'saldo_sc' => $saldoSC,
+            'saldo_pdo' => $saldoPDO,
+            'saldo_pdb' => $saldoPDB,
+            'has_counter' => $hasCounter,
+        ];
     }
 
     public function index()
@@ -50,6 +118,13 @@ class PermintaanDanaBiayaController
         $pageSize = $pageSizeRaw === 'all' ? 'all' : max(1, (int) $pageSizeRaw);
 
         $base = DB::table('tb_bayar');
+
+        if (Schema::hasColumn('tb_bayar', 'status') || Schema::hasColumn('tb_bayar', 'Status')) {
+            $base->where('status', 'T');
+        }
+        if (Schema::hasColumn('tb_bayar', 'sisa') || Schema::hasColumn('tb_bayar', 'Sisa')) {
+            $base->where('sisa', 0);
+        }
 
         if ($search !== '') {
             $base->where(function ($q) use ($search) {
@@ -95,9 +170,8 @@ class PermintaanDanaBiayaController
             'tgl_buat' => ['required', 'date'],
             'items' => ['required', 'array', 'min:1'],
             'items.*.kode_bayar' => ['required', 'string'],
-            'items.*.keterangan' => ['required', 'string'],
+            'items.*.keterangan' => ['nullable', 'string'],
             'items.*.jumlah' => ['required', 'numeric', 'min:0.01'],
-            // Optional: used to fill tb_kdpdb.Transfer & tb_kdpdb.Sisa.
             'items.*.bayar' => ['nullable', 'numeric', 'min:0'],
             'items.*.sisa' => ['nullable', 'numeric', 'min:0'],
         ]);
@@ -121,66 +195,142 @@ class PermintaanDanaBiayaController
             return (float) ($row['sisa'] ?? 0);
         });
 
+        $hasTbPdbKeterangan = Schema::hasColumn('tb_pdb', 'Keterangan') || Schema::hasColumn('tb_pdb', 'keterangan');
         $hasTbPdbBayar = Schema::hasColumn('tb_pdb', 'Bayar') || Schema::hasColumn('tb_pdb', 'bayar');
         $hasTbPdbSisa = Schema::hasColumn('tb_pdb', 'Sisa') || Schema::hasColumn('tb_pdb', 'sisa');
+        $hasVb6HeaderSchema = Schema::hasColumn('tb_kdpdb', 'Total_PDBNow') && Schema::hasColumn('tb_kdpdb', 'id');
 
-        DB::transaction(function () use ($prefix, $tglBuat, $tglPosting, $items, $totalJumlah, $totalBayar, $totalSisa, $hasTbPdbBayar, $hasTbPdbSisa) {
-            $last = DB::table('tb_kdpdb')
-                ->selectRaw('TRIM(No_PDB) as no_pdb')
-                ->where('No_PDB', 'like', $prefix . '.PDB/%')
-                ->orderByDesc('No_PDB')
-                ->lockForUpdate()
-                ->first();
+        $limitError = null;
 
-            $lastNumber = 0;
-            if ($last && isset($last->no_pdb)) {
-                // PREFIX.PDB/0000001
-                if (preg_match('/\/(\d+)$/', (string) $last->no_pdb, $m)) {
-                    $lastNumber = (int) $m[1];
-                }
+        DB::transaction(function () use (
+            $prefix,
+            $tglBuat,
+            $tglPosting,
+            $items,
+            $totalJumlah,
+            $totalBayar,
+            $totalSisa,
+            $hasTbPdbKeterangan,
+            $hasTbPdbBayar,
+            $hasTbPdbSisa,
+            $hasVb6HeaderSchema,
+            &$limitError
+        ) {
+            $saldos = $this->fetchLimitSaldos(true);
+
+            if (Schema::hasTable('tb_counter') && ! $saldos['has_counter']) {
+                $limitError = 'Data saldo tidak ditemukan!';
+                return;
             }
 
-            $next = $lastNumber + 1;
-            $noPdb = $prefix . '.PDB/' . str_pad((string) $next, 7, '0', STR_PAD_LEFT);
+            $allSaldo = $saldos['saldo_cv']
+                + $saldos['saldo_bv']
+                + $saldos['saldo_sc']
+                + $saldos['saldo_pdo']
+                + $saldos['saldo_pdb']
+                + $totalJumlah;
 
-            DB::table('tb_kdpdb')->insert([
-                'No_PDB' => $noPdb,
-                'Tgl_Buat' => $tglBuat,
-                'Tgl_Posting' => $tglPosting,
-                'Kas_Bank' => 0,
-                'Kas_Tunai' => 0,
-                'Total' => $totalJumlah,
-                'Transfer' => $totalBayar,
-                'Sisa' => $totalSisa,
-            ]);
+            if ($allSaldo >= 600000001) {
+                $limitError = 'Transaksi Illegal, Melebihi LIMIT';
+                return;
+            }
 
-            $detailRows = $items->map(function ($row, $idx) use ($noPdb, $hasTbPdbBayar, $hasTbPdbSisa) {
+            if ($hasVb6HeaderSchema) {
+                $insertedId = DB::table('tb_kdpdb')->insertGetId([
+                    'No_PDB' => '',
+                    'Tgl_Buat' => $tglBuat,
+                    'Tgl_Posting' => $tglPosting,
+                    'Kas_bank1' => $saldos['saldo_bv'],
+                    'Kas_Bank2' => $saldos['saldo_sc'],
+                    'Kas_Tunai' => $saldos['saldo_cv'],
+                    'Saldo_PDO' => $saldos['saldo_pdo'],
+                    'Saldo_PDB' => $saldos['saldo_pdb'],
+                    'Total_PDBNow' => $totalJumlah,
+                ]);
+
+                $noPdb = $prefix . '.PDB-' . str_pad((string) $insertedId, 7, '0', STR_PAD_LEFT);
+
+                DB::table('tb_kdpdb')
+                    ->where('id', $insertedId)
+                    ->update(['No_PDB' => $noPdb]);
+            } else {
+                $last = DB::table('tb_kdpdb')
+                    ->selectRaw('TRIM(No_PDB) as no_pdb')
+                    ->where('No_PDB', 'like', $prefix . '.PDB-%')
+                    ->orderByDesc('No_PDB')
+                    ->lockForUpdate()
+                    ->first();
+
+                $lastNumber = 0;
+                if ($last && isset($last->no_pdb) && preg_match('/[-\\/](\\d+)$/', (string) $last->no_pdb, $m)) {
+                    $lastNumber = (int) $m[1];
+                }
+
+                $noPdb = $prefix . '.PDB-' . str_pad((string) ($lastNumber + 1), 7, '0', STR_PAD_LEFT);
+
+                DB::table('tb_kdpdb')->insert([
+                    'No_PDB' => $noPdb,
+                    'Tgl_Buat' => $tglBuat,
+                    'Tgl_Posting' => $tglPosting,
+                    'Kas_Bank' => $saldos['saldo_bv'],
+                    'Kas_Tunai' => $saldos['saldo_cv'],
+                    'Total' => $totalJumlah,
+                    'Transfer' => $totalBayar,
+                    'Sisa' => $totalSisa,
+                ]);
+            }
+
+            $detailRows = $items->map(function ($row, $idx) use ($noPdb, $hasTbPdbKeterangan, $hasTbPdbBayar, $hasTbPdbSisa) {
+                $kodeBayar = trim((string) $row['kode_bayar']);
+
+                if (Schema::hasTable('tb_bayar')) {
+                    DB::table('tb_bayar')
+                        ->whereRaw('TRIM(Kode_Bayar) = ?', [$kodeBayar])
+                        ->where('status', 'T')
+                        ->where('sisa', 0)
+                        ->update(['status' => 'Y']);
+                }
+
                 $data = [
                     'No_PDB' => $noPdb,
-                    'Kode_Bayar' => (string) $row['kode_bayar'],
+                    'Kode_Bayar' => $kodeBayar,
                     'No' => $idx + 1,
-                    'Keterangan' => (string) $row['keterangan'],
                     'Jumlah' => (float) $row['jumlah'],
-                    // Some databases store Bayar/Sisa columns in tb_pdb; keep optional.
-                    'Bayar' => isset($row['bayar']) ? (float) $row['bayar'] : null,
-                    'Sisa' => isset($row['sisa']) ? (float) $row['sisa'] : null,
                 ];
 
-                if (! $hasTbPdbBayar) {
-                    unset($data['Bayar']);
+                if ($hasTbPdbKeterangan) {
+                    $data['Keterangan'] = (string) ($row['keterangan'] ?? '');
                 }
-                if (! $hasTbPdbSisa) {
-                    unset($data['Sisa']);
+                if ($hasTbPdbBayar && isset($row['bayar'])) {
+                    $data['Bayar'] = (float) $row['bayar'];
+                }
+                if ($hasTbPdbSisa && isset($row['sisa'])) {
+                    $data['Sisa'] = (float) $row['sisa'];
                 }
 
                 return $data;
             })->all();
 
             DB::table('tb_pdb')->insert($detailRows);
+
+            if ($saldos['has_counter']) {
+                $nominalPdb = (int) round($totalJumlah);
+                $saldoPdbInt = (int) round($saldos['saldo_pdb']);
+                DB::table('tb_counter')
+                    ->where('nama_tabel', 'saldo_pdb')
+                    ->where('nomor_terakhir', $saldoPdbInt)
+                    ->update([
+                        'nomor_terakhir' => DB::raw('nomor_terakhir + ' . $nominalPdb),
+                    ]);
+            }
         });
 
+        if ($limitError !== null) {
+            return redirect()->back()->with('error', $limitError);
+        }
+
         return redirect('/pembayaran/permintaan-dana-biaya')
-            ->with('success', 'Permintaan Dana Biaya berhasil disimpan.');
+            ->with('success', 'Alhamdulillah, Input PDB Berhasil');
     }
 
     public function rows(Request $request)
@@ -235,16 +385,31 @@ class PermintaanDanaBiayaController
 
         $total = (clone $query)->count();
 
-        $query->select([
+        $hasVb6Cols = Schema::hasColumn('tb_kdpdb', 'Total_PDBNow');
+        $selectCols = [
             DB::raw('No_PDB as no_pdb'),
             DB::raw('Tgl_Buat as tgl_buat'),
             DB::raw('Tgl_Posting as tgl_posting'),
-            DB::raw('Kas_Bank as kas_bank'),
             DB::raw('Kas_Tunai as kas_tunai'),
-            DB::raw('Total as total'),
-            DB::raw('Transfer as transfer'),
-            DB::raw('Sisa as sisa'),
-        ])->orderByDesc('no_pdb');
+        ];
+
+        if ($hasVb6Cols) {
+            $selectCols[] = DB::raw('Kas_bank1 as kas_bank');
+            $selectCols[] = DB::raw('Kas_bank1 as kas_bank1');
+            $selectCols[] = DB::raw('Kas_Bank2 as kas_bank2');
+            $selectCols[] = DB::raw('Saldo_PDO as saldo_pdo');
+            $selectCols[] = DB::raw('Saldo_PDB as saldo_pdb');
+            $selectCols[] = DB::raw('Total_PDBNow as total');
+            $selectCols[] = DB::raw('0 as transfer');
+            $selectCols[] = DB::raw('Total_PDBNow as sisa');
+        } else {
+            $selectCols[] = DB::raw('Kas_Bank as kas_bank');
+            $selectCols[] = DB::raw('Total as total');
+            $selectCols[] = DB::raw('Transfer as transfer');
+            $selectCols[] = DB::raw('Sisa as sisa');
+        }
+
+        $query->select($selectCols)->orderByDesc('no_pdb');
 
         if ($pageSize !== 'all') {
             $query->forPage($page, $pageSize);
@@ -274,11 +439,12 @@ class PermintaanDanaBiayaController
 
         $total = (clone $query)->count();
 
+        $hasKeterangan = Schema::hasColumn('tb_pdb', 'Keterangan') || Schema::hasColumn('tb_pdb', 'keterangan');
         $query->select([
             DB::raw('No_PDB as no_pdb'),
             DB::raw('Kode_Bayar as kode_bayar'),
             DB::raw('No as no'),
-            DB::raw('Keterangan as keterangan'),
+            $hasKeterangan ? DB::raw('Keterangan as keterangan') : DB::raw("'' as keterangan"),
             DB::raw('Jumlah as jumlah'),
         ])->orderBy('no');
 
@@ -372,22 +538,35 @@ class PermintaanDanaBiayaController
             return redirect()->back()->with('error', 'Parameter no_pdb wajib diisi.');
         }
 
+        $hasVb6Cols = Schema::hasColumn('tb_kdpdb', 'Total_PDBNow');
+        $headerSelect = [
+            DB::raw('No_PDB as no_pdb'),
+            DB::raw('Tgl_Buat as tgl_buat'),
+            DB::raw('Tgl_Posting as tgl_posting'),
+            DB::raw('Kas_Tunai as kas_tunai'),
+        ];
+        if ($hasVb6Cols) {
+            $headerSelect[] = DB::raw('Kas_bank1 as kas_bank');
+            $headerSelect[] = DB::raw('Kas_bank1 as kas_bank1');
+            $headerSelect[] = DB::raw('Kas_Bank2 as kas_bank2');
+            $headerSelect[] = DB::raw('Saldo_PDO as saldo_pdo');
+            $headerSelect[] = DB::raw('Saldo_PDB as saldo_pdb');
+            $headerSelect[] = DB::raw('Total_PDBNow as total_pdb_now');
+        } else {
+            $headerSelect[] = DB::raw('Kas_Bank as kas_bank');
+        }
+
         $header = DB::table('tb_kdpdb')
-            ->select([
-                DB::raw('No_PDB as no_pdb'),
-                DB::raw('Tgl_Buat as tgl_buat'),
-                DB::raw('Tgl_Posting as tgl_posting'),
-                DB::raw('Kas_Bank as kas_bank'),
-                DB::raw('Kas_Tunai as kas_tunai'),
-            ])
+            ->select($headerSelect)
             ->whereRaw('TRIM(No_PDB) = ?', [$noPdb])
             ->first();
+        $hasPdbKeterangan = Schema::hasColumn('tb_pdb', 'Keterangan') || Schema::hasColumn('tb_pdb', 'keterangan');
         $details = DB::table('tb_pdb')
             ->whereRaw('TRIM(No_PDB) = ?', [$noPdb])
             ->select([
                 DB::raw('No as no'),
                 DB::raw('Kode_Bayar as kode_bayar'),
-                DB::raw('Keterangan as keterangan'),
+                $hasPdbKeterangan ? DB::raw('Keterangan as keterangan') : DB::raw("'' as keterangan"),
                 DB::raw('Jumlah as jumlah'),
             ])
             ->orderBy('no')
