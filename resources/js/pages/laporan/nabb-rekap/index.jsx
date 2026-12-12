@@ -549,6 +549,10 @@ export default function NabbRekapIndex() {
 
     const activePeriodsList = summary.periods && summary.periods.length > 0 ? summary.periods : comparePeriods;
 
+    const financialSummary = useMemo(() => {
+        return summary.financial_summary || {};
+    }, [summary.financial_summary]);
+
     return (
         <AppLayout breadcrumbs={breadcrumbs}>
             <Head
@@ -1783,6 +1787,21 @@ export default function NabbRekapIndex() {
                                 )}
                             </table>
                         )}
+                    </div>
+
+                    {/* Ringkasan finansial berada tepat di bawah baris Total Ringkasan tabel. */}
+                    <div className="mx-4 mb-4 overflow-hidden rounded-lg border border-sidebar-border/70 bg-card">
+                        {[
+                            ['TOTAL BIAYA - BIAYA', financialSummary.cost_51],
+                            ['LABA/RUGI BERSIH BULAN INI', financialSummary.current_net],
+                            ['LABA/RUGI BERSIH BULAN LALU', financialSummary.previous_net],
+                            ['LABA/RUGI BERSIH S/D BULAN INI', financialSummary.ytd_net],
+                        ].map(([label, value]) => (
+                            <div key={label} className="grid grid-cols-[1fr_auto] items-center border-b last:border-b-0 border-sidebar-border/50 px-4 py-2 text-xs">
+                                <span className="text-center font-bold uppercase">{label}</span>
+                                <span className="min-w-36 text-right font-mono font-semibold">{value == null ? '—' : formatRupiah(value)}</span>
+                            </div>
+                        ))}
                     </div>
 
                     {/* Pagination */}

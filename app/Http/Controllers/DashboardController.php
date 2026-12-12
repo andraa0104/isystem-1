@@ -140,34 +140,86 @@ class DashboardController
         abort_unless($this->canViewDashboardCard($request, $card), 403);
     }
 
-    private function tbKasBiayaQuery()
+    private function tbKasBiayaAmountSql(): ?string
     {
-        foreach (['Tgl_Voucher', 'Kode_Akun1', 'Jenis_Beban1', 'Nominal1'] as $column) {
-            if (! $this->hasTable('tb_kas') || ! $this->hasColumn('tb_kas', $column)) {
-                return null;
+        if (! $this->hasTable('tb_kas') || ! $this->hasColumn('tb_kas', 'Tgl_Voucher')) return null;
+
+        $slots = [];
+        foreach ([1, 2, 3] as $index) {
+            $account = "Kode_Akun{$index}";
+            $amount = "Nominal{$index}";
+            $type = "Jenis_Beban{$index}";
+            if ($this->hasColumn('tb_kas', $account) && $this->hasColumn('tb_kas', $amount)) {
+                $slots[] = [$account, $amount, $this->hasColumn('tb_kas', $type) ? $type : null];
             }
         }
+        if ($slots === []) return null;
 
-        return $this->getDbConnection()->table('tb_kas as k')
-            ->whereRaw("TRIM(COALESCE(k.Kode_Akun1,'')) LIKE '51%'")
-            ->whereRaw("UPPER(TRIM(COALESCE(k.Jenis_Beban1,''))) = 'DEBIT'");
+        $query = $this->getDbConnection()->table('tb_kas as k');
+        $query->where(function ($where) use ($slots) {
+            foreach ($slots as [$account, $amount, $type]) {
+                $where->orWhere(function ($slot) use ($account, $type) {
+                    $slot->whereRaw("TRIM(COALESCE(k.{$account},'')) LIKE '51%'");
+                    if ($type) $slot->whereRaw("UPPER(TRIM(COALESCE(k.{$type},''))) = 'DEBIT'");
+                });
+            }
+        });
+
+        $amountSql = implode(' + ', array_map(function ($slot) {
+            [$account, $amount, $type] = $slot;
+            $debit = $type ? "UPPER(TRIM(COALESCE(k.{$type},''))) = 'DEBIT' AND " : '';
+            return "CASE WHEN {$debit}TRIM(COALESCE(k.{$account},'')) LIKE '51%' THEN COALESCE(k.{$amount},0) ELSE 0 END";
+        }, $slots));
+        return $amountSql;
+    }
+
+    private function tbKasBiayaQuery()
+    {
+        $amountSql = $this->tbKasBiayaAmountSql();
+        if ($amountSql === null) return null;
+        $query = $this->getDbConnection()->table('tb_kas as k');
+        $slots = [];
+        foreach ([1, 2, 3] as $index) {
+            $account = "Kode_Akun{$index}";
+            $type = "Jenis_Beban{$index}";
+            if ($this->hasColumn('tb_kas', $account)) $slots[] = [$account, $this->hasColumn('tb_kas', $type) ? $type : null];
+        }
+        $query->where(function ($where) use ($slots) {
+            foreach ($slots as [$account, $type]) {
+                $where->orWhere(function ($slot) use ($account, $type) {
+                    $slot->whereRaw("TRIM(COALESCE(k.{$account},'')) LIKE '51%'");
+                    if ($type) $slot->whereRaw("UPPER(TRIM(COALESCE(k.{$type},''))) = 'DEBIT'");
+                });
+            }
+        });
+        return $query;
     }
 
     private function tbDoHppQuery()
     {
         $hasDo = $this->hasTable('tb_do') && $this->hasColumn('tb_do', 'pos_tgl') && $this->hasColumn('tb_do', 'total');
+        $hasDobi = $this->hasTable('tb_dobi') && $this->hasColumn('tb_dobi', 'pos_tgl') && $this->hasColumn('tb_dobi', 'total');
         $hasDob = $this->hasTable('tb_dob') && $this->hasColumn('tb_dob', 'pos_tgl') && $this->hasColumn('tb_dob', 'total');
 
-        if (! $hasDo && ! $hasDob) {
+        if (! $hasDo && ! $hasDobi && ! $hasDob) {
             return null;
         }
 
         $queries = [];
         if ($hasDo) {
-            $queries[] = $this->getDbConnection()->table('tb_do')->select('pos_tgl', 'total');
+            $dateColumn = $this->hasColumn('tb_do', 'date') ? 'date' : 'pos_tgl';
+            $query = $this->getDbConnection()->table('tb_do')->selectRaw("{$dateColumn} as pos_tgl, total");
+            $queries[] = $query;
+        }
+        if ($hasDobi) {
+            $dateColumn = $this->hasColumn('tb_dobi', 'date') ? 'date' : 'pos_tgl';
+            $query = $this->getDbConnection()->table('tb_dobi')->selectRaw("{$dateColumn} as pos_tgl, total");
+            $queries[] = $query;
         }
         if ($hasDob) {
-            $queries[] = $this->getDbConnection()->table('tb_dob')->select('pos_tgl', 'total');
+            $dateColumn = $this->hasColumn('tb_dob', 'date') ? 'date' : 'pos_tgl';
+            $query = $this->getDbConnection()->table('tb_dob')->selectRaw("{$dateColumn} as pos_tgl, total");
+            $queries[] = $query;
         }
 
         $first = array_shift($queries);
@@ -181,9 +233,12 @@ class DashboardController
     private function normalizedDateSql(string $column): string
     {
         return "COALESCE(
-            STR_TO_DATE(NULLIF(TRIM($column), ''), '%Y-%m-%d'),
-            STR_TO_DATE(NULLIF(TRIM($column), ''), '%d.%m.%Y'),
-            STR_TO_DATE(NULLIF(TRIM($column), ''), '%d-%m-%Y')
+            DATE($column),
+            STR_TO_DATE(LEFT(NULLIF(TRIM($column), ''), 10), '%Y-%m-%d'),
+            STR_TO_DATE(LEFT(NULLIF(TRIM($column), ''), 10), '%d/%m/%Y'),
+            STR_TO_DATE(LEFT(NULLIF(TRIM($column), ''), 10), '%d.%m.%Y'),
+            STR_TO_DATE(LEFT(NULLIF(TRIM($column), ''), 10), '%d-%m-%Y'),
+            STR_TO_DATE(LEFT(NULLIF(TRIM($column), ''), 8), '%Y%m%d')
         )";
     }
 
@@ -814,16 +869,48 @@ class DashboardController
                 'tgl_doc', 'harga', $bucket('tgl_doc'), $start->toDateString(), $end, unboundedLastUpdate: true,
             );
         }
-        if ($hpp = $this->tbDoHppQuery()) {
-            $date = $this->sqlStd('d.pos_tgl', '%d.%m.%Y');
+        if ($this->hasTable('tb_jurnal') && $this->hasTable('tb_jurnaldetail')
+            && $this->hasColumn('tb_jurnal', 'Kode_Jurnal') && $this->hasColumn('tb_jurnal', 'Tgl_Jurnal')
+            && $this->hasColumn('tb_jurnaldetail', 'Kode_Jurnal') && $this->hasColumn('tb_jurnaldetail', 'Kode_Akun')
+            && $this->hasColumn('tb_jurnaldetail', 'Debit') && $this->hasColumn('tb_jurnaldetail', 'Kredit')) {
+            $hppJournal = $this->getDbConnection()->table('tb_jurnaldetail as d')
+                ->join('tb_jurnal as j', 'j.Kode_Jurnal', '=', 'd.Kode_Jurnal')
+                ->where('d.Kode_Akun', '6100AD');
             [$sources['hpp'], $latest['hpp']] = $this->groupedTotals(
-                $hpp, $date, 'COALESCE(d.total, 0)', $bucket($date), $start->toDateString(), $end, unboundedLastUpdate: true,
+                $hppJournal, 'j.Tgl_Jurnal', '(COALESCE(d.Debit,0) - COALESCE(d.Kredit,0))',
+                $bucket('j.Tgl_Jurnal'), $start->toDateString(), $end, unboundedLastUpdate: true,
             );
+        }
+        if ($this->hasTable('tb_jurnalpenyesuaian') && $this->hasColumn('tb_jurnalpenyesuaian', 'Periode')
+            && $this->hasColumn('tb_jurnalpenyesuaian', 'Kode_Akun') && $this->hasColumn('tb_jurnalpenyesuaian', 'Debit')
+            && $this->hasColumn('tb_jurnalpenyesuaian', 'Kredit')) {
+            $hppAjp = $this->getDbConnection()->table('tb_jurnalpenyesuaian as a')->where('a.Kode_Akun', '6100AD');
+            [$ajpHpp, $ajpHppLatest] = $this->groupedTotals(
+                $hppAjp, 'a.Periode', '(COALESCE(a.Debit,0) - COALESCE(a.Kredit,0))',
+                $bucket('a.Periode'), $start->toDateString(), $end,
+            );
+            foreach ($ajpHpp as $key => $amount) $sources['hpp'][$key] = (float) ($sources['hpp'][$key] ?? 0) + (float) $amount;
+            $latest['hpp'] = max(array_filter([$latest['hpp'] ?? null, $ajpHppLatest]) ?: [null]);
         }
         if ($biaya = $this->tbKasBiayaQuery()) {
             [$sources['biaya'], $latest['biaya']] = $this->groupedTotals(
-                $biaya, 'k.Tgl_Voucher', 'COALESCE(k.Nominal1, 0)', $bucket('k.Tgl_Voucher'), $start->toDateString(), $end,
+                $biaya, 'k.Tgl_Voucher', '('.$this->tbKasBiayaAmountSql().')', $bucket('k.Tgl_Voucher'), $start->toDateString(), $end,
             );
+        }
+        if ($this->hasTable('tb_jurnalpenyesuaian')
+            && $this->hasColumn('tb_jurnalpenyesuaian', 'Periode')
+            && $this->hasColumn('tb_jurnalpenyesuaian', 'Kode_Akun')
+            && $this->hasColumn('tb_jurnalpenyesuaian', 'Debit')) {
+            $ajpDate = 'a.Periode';
+            $ajp = $this->getDbConnection()->table('tb_jurnalpenyesuaian as a')
+                ->whereRaw("TRIM(COALESCE(a.Kode_Akun,'')) LIKE '51%'");
+            [$ajpBiaya, $ajpLatest] = $this->groupedTotals(
+                $ajp, $ajpDate, '(COALESCE(a.Debit, 0) - COALESCE(a.Kredit, 0))', $bucket($ajpDate), $start->toDateString(), $end,
+            );
+            foreach ($ajpBiaya as $key => $amount) {
+                $sources['biaya'][$key] = (float) ($sources['biaya'][$key] ?? 0) + (float) $amount;
+            }
+            $latest['biaya'] = max(array_filter([$latest['biaya'] ?? null, $ajpLatest]) ?: [null]);
         }
         $result = [
             'summary' => ['sales_total' => 0, 'hpp_total' => 0, 'biaya_total' => 0, 'last_update' => null],
@@ -873,17 +960,33 @@ class DashboardController
                 ->sum('harga');
         }
 
-        if ($hpp = $this->tbDoHppQuery()) {
-            $date = $this->sqlStd('d.pos_tgl', '%d.%m.%Y');
-            $currentMonthHpp = (float) $hpp
-                ->whereRaw("{$date} >= ? AND {$date} <= ?", [$currentMonthStart, $currentMonthEnd])
-                ->sum(DB::raw('COALESCE(d.total, 0)'));
+        if ($this->hasTable('tb_jurnal') && $this->hasTable('tb_jurnaldetail')) {
+            $currentMonthHpp = (float) $this->getDbConnection()->table('tb_jurnaldetail as d')
+                ->join('tb_jurnal as j', 'j.Kode_Jurnal', '=', 'd.Kode_Jurnal')
+                ->where('d.Kode_Akun', '6100AD')->whereBetween('j.Tgl_Jurnal', [$currentMonthStart, $currentMonthEnd])
+                ->selectRaw('COALESCE(SUM(COALESCE(d.Debit,0) - COALESCE(d.Kredit,0)),0) as total')->value('total');
+            if ($this->hasTable('tb_jurnalpenyesuaian')) {
+                $currentMonthHpp += (float) $this->getDbConnection()->table('tb_jurnalpenyesuaian')
+                    ->where('Kode_Akun', '6100AD')->whereBetween('Periode', [$currentMonthStart, $currentMonthEnd])
+                    ->selectRaw('COALESCE(SUM(COALESCE(Debit,0) - COALESCE(Kredit,0)),0) as total')->value('total');
+            }
         }
 
         if ($biaya = $this->tbKasBiayaQuery()) {
             $currentMonthBiaya = (float) $biaya
                 ->whereRaw("k.Tgl_Voucher >= ? AND k.Tgl_Voucher <= ?", [$currentMonthStart, $currentMonthEnd])
-                ->sum(DB::raw('COALESCE(k.Nominal1, 0)'));
+                ->sum(DB::raw('('.$this->tbKasBiayaAmountSql().')'));
+        }
+        if ($this->hasTable('tb_jurnalpenyesuaian')
+            && $this->hasColumn('tb_jurnalpenyesuaian', 'Periode')
+            && $this->hasColumn('tb_jurnalpenyesuaian', 'Kode_Akun')
+            && $this->hasColumn('tb_jurnalpenyesuaian', 'Debit')
+            && $this->hasColumn('tb_jurnalpenyesuaian', 'Kredit')) {
+            $currentMonthBiaya += (float) $this->getDbConnection()->table('tb_jurnalpenyesuaian')
+                ->whereRaw("TRIM(COALESCE(Kode_Akun,'')) LIKE '51%'")
+                ->whereBetween('Periode', [$currentMonthStart, $currentMonthEnd])
+                ->selectRaw('COALESCE(SUM(COALESCE(Debit,0) - COALESCE(Kredit,0)),0) as total')
+                ->value('total');
         }
 
         // Margin dihitung dari Total Penjualan - HPP - Biaya Operasional (Laba Bersih)

@@ -15,6 +15,19 @@ const formatNumber = (value) => {
     return new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 }).format(n);
 };
 
+// Plain numeric text (no currency symbol or grouping) pastes into Excel as a number.
+const formatExcelNumber = (value) => {
+    const number = Number(value ?? 0);
+    return Number.isFinite(number) ? String(number) : '0';
+};
+
+const formatPrintNumber = (value) => {
+    const number = Number(value ?? 0);
+    return Number.isFinite(number)
+        ? new Intl.NumberFormat('id-ID', { maximumFractionDigits: 2 }).format(number)
+        : '0';
+};
+
 const getPeriodLabel = (periodType, period) => {
     if (!period) return 'Semua Periode';
     if (periodType === 'year') {
@@ -192,6 +205,10 @@ export default function NabbRekapPrint() {
         }));
     }, [activePeriods, query.compareType]);
 
+    const financialSummary = useMemo(() => {
+        return summary.financial_summary || {};
+    }, [summary.financial_summary]);
+
     const pageTitle = companyName
         ? `${companyName} - ${isCompare ? `Komparasi NABB Rekap (${query.compareType === 'year' ? 'Tahunan' : 'Bulanan'})` : `NABB Rekap (${getPeriodLabel(query.periodType, query.period)})`}`
         : isCompare
@@ -205,10 +222,17 @@ export default function NabbRekapPrint() {
             <style>{`
                 @page { size: auto; margin: 10mm 8mm; }
                 @media print {
+                    .screen-number { display: none !important; }
+                }
+                @media screen {
+                    .print-number { display: none !important; }
                     table { page-break-inside: auto; width: 100%; }
+                }
+                @media print {
                     tr { page-break-inside: avoid; page-break-after: auto; }
                     thead { display: table-header-group; }
-                    tfoot { display: table-footer-group; }
+                    .summary-rows { break-inside: avoid; page-break-inside: avoid; }
+                    .financial-summary-row { break-inside: avoid; page-break-inside: avoid; }
                 }
             `}</style>
 
@@ -303,79 +327,6 @@ export default function NabbRekapPrint() {
                 </div>
             </div>
 
-            {/* Financial Summary Box */}
-            {isCompare ? (
-                <div className="my-4 grid grid-cols-2 md:grid-cols-5 gap-2 text-xs border border-gray-300 rounded-md p-3 bg-gray-50">
-                    <div>
-                        <div className="text-gray-500 font-medium uppercase text-[10px]">Total Akun / Dinamika</div>
-                        <div className="font-bold text-sm">
-                            {formatNumber(summary.total_accounts ?? rows.length)} Akun
-                        </div>
-                        <div className="text-[10px] text-gray-500 mt-0.5 flex gap-1">
-                            <span className="text-emerald-700 font-semibold">&uarr; {summary.count_up ?? 0}</span>
-                            <span>•</span>
-                            <span className="text-rose-700 font-semibold">&darr; {summary.count_down ?? 0}</span>
-                            <span>•</span>
-                            <span className="text-gray-600 font-semibold">= {summary.count_same ?? 0}</span>
-                        </div>
-                    </div>
-                    <div>
-                        <div className="text-gray-500 font-medium uppercase text-[10px]">
-                            Saldo ({activePeriodLabels[0]?.label})
-                        </div>
-                        <div className="font-bold text-sm text-gray-800">{formatRupiah(summary.total_saldo_start)}</div>
-                    </div>
-                    <div>
-                        <div className="text-gray-500 font-medium uppercase text-[10px]">
-                            Saldo ({activePeriodLabels[activePeriodLabels.length - 1]?.label})
-                        </div>
-                        <div className="font-bold text-sm text-gray-800">{formatRupiah(summary.total_saldo_end)}</div>
-                    </div>
-                    <div>
-                        <div className="text-gray-500 font-medium uppercase text-[10px]">Selisih Bersih (Net)</div>
-                        <div className={`font-bold text-sm ${(summary.total_diff_nominal ?? 0) >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
-                            {(summary.total_diff_nominal ?? 0) > 0 ? '+' : ''}
-                            {formatRupiah(summary.total_diff_nominal)}
-                        </div>
-                    </div>
-                    <div>
-                        <div className="text-gray-500 font-medium uppercase text-[10px]">% Perubahan Total</div>
-                        <div className={`font-bold text-sm ${(summary.total_diff_percent ?? 0) >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
-                            {(summary.total_diff_percent ?? 0) > 0 ? '+' : ''}
-                            {summary.total_diff_percent ?? 0}%
-                        </div>
-                    </div>
-                </div>
-            ) : (
-                <div className="my-4 grid grid-cols-2 md:grid-cols-5 gap-2 text-xs border border-gray-300 rounded-md p-3 bg-gray-50">
-                    <div>
-                        <div className="text-gray-500 font-medium uppercase text-[10px]">Total Akun / Ada AJP</div>
-                        <div className="font-bold text-sm">
-                            {formatNumber(summary.total_accounts ?? rows.length)} Akun
-                            <span className="text-xs font-normal text-gray-500 ml-1">
-                                ({formatNumber(summary.adjusted_count ?? 0)} AJP)
-                            </span>
-                        </div>
-                    </div>
-                    <div>
-                        <div className="text-gray-500 font-medium uppercase text-[10px]">Total Saldo Awal</div>
-                        <div className="font-bold text-sm text-gray-800">{formatRupiah(summary.total_saldo_awal)}</div>
-                    </div>
-                    <div>
-                        <div className="text-gray-500 font-medium uppercase text-[10px]">Total AJP Debit (-)</div>
-                        <div className="font-bold text-sm text-rose-700">{formatRupiah(summary.total_ajp_debit)}</div>
-                    </div>
-                    <div>
-                        <div className="text-gray-500 font-medium uppercase text-[10px]">Total AJP Kredit (+)</div>
-                        <div className="font-bold text-sm text-blue-700">{formatRupiah(summary.total_ajp_kredit)}</div>
-                    </div>
-                    <div>
-                        <div className="text-gray-500 font-medium uppercase text-[10px]">Total Saldo Akhir Disesuaikan</div>
-                        <div className="font-bold text-sm text-emerald-800">{formatRupiah(summary.total_saldo)}</div>
-                    </div>
-                </div>
-            )}
-
             {error && (
                 <div className="mb-4 rounded-md border border-red-300 bg-red-50 p-3 text-xs text-red-700">
                     {error}
@@ -389,7 +340,6 @@ export default function NabbRekapPrint() {
                         <tr className="border-b border-t border-black bg-gray-100 text-[10px] font-bold uppercase">
                             <th className="py-2 px-1 w-7 text-center border-l border-r border-gray-300 whitespace-nowrap">No</th>
                             <th className="py-2 px-1.5 border-r border-gray-300 w-16 whitespace-nowrap">Kode Akun</th>
-                            <th className="py-2 px-1 border-r border-gray-300 w-14 text-[8.5px] text-center whitespace-nowrap">Kategori</th>
                             <th className="py-2 px-2.5 border-r border-gray-300 min-w-[200px]">Nama Akun</th>
 
                             {/* Dynamic period columns */}
@@ -431,9 +381,6 @@ export default function NabbRekapPrint() {
                                         <td className="py-1.5 px-1.5 border-r border-gray-300 font-mono font-bold whitespace-nowrap">
                                             {row.Kode_Akun}
                                         </td>
-                                        <td className="py-1.5 px-1 border-r border-gray-300 text-[8.5px] text-center font-medium whitespace-nowrap">
-                                            {getAccountCategory(row.Kode_Akun)}
-                                        </td>
                                         <td className="py-1.5 px-2.5 border-r border-gray-300 font-medium text-[11px] leading-snug break-words">
                                             {row.Nama_Akun || '-'}
                                         </td>
@@ -464,9 +411,9 @@ export default function NabbRekapPrint() {
                             })
                         )}
                     </tbody>
-                    <tfoot>
+                    <tbody className="summary-rows">
                         <tr className="border-t-2 border-black font-bold bg-gray-100 text-[11px]">
-                            <td colSpan={4} className="py-2 px-3 text-right border-l border-r border-gray-300">
+                            <td colSpan={3} className="py-2 px-3 text-right border-l border-r border-gray-300">
                                 Total Ringkasan:
                             </td>
 
@@ -490,7 +437,7 @@ export default function NabbRekapPrint() {
                                 {summary.total_diff_percent ?? 0}%
                             </td>
                         </tr>
-                    </tfoot>
+                    </tbody>
                 </table>
             ) : (
                 <table className="w-full text-left text-xs border-collapse">
@@ -498,7 +445,6 @@ export default function NabbRekapPrint() {
                         <tr className="border-b border-t border-black bg-gray-100 text-[10px] font-bold uppercase">
                             <th className="py-2 px-1 w-7 text-center border-l border-r border-gray-300 whitespace-nowrap">No</th>
                             <th className="py-2 px-1.5 border-r border-gray-300 w-16 whitespace-nowrap">Kode Akun</th>
-                            <th className="py-2 px-1 border-r border-gray-300 w-14 text-[8.5px] text-center whitespace-nowrap">Kategori</th>
                             <th className="py-2 px-3 border-r border-gray-300 min-w-[240px]">Nama Akun</th>
                             <th className="py-2 px-1.5 text-right border-r border-gray-300 w-24 min-w-[92px] whitespace-nowrap">Saldo Awal</th>
                             <th className="py-2 px-1.5 text-right border-r border-gray-300 w-24 min-w-[92px] whitespace-nowrap">AJP Debit (-)</th>
@@ -541,23 +487,20 @@ export default function NabbRekapPrint() {
                                         <td className="py-1.5 px-1.5 border-r border-gray-300 font-mono font-bold whitespace-nowrap">
                                             {row.Kode_Akun}
                                         </td>
-                                        <td className="py-1.5 px-1 border-r border-gray-300 text-[8.5px] text-center font-medium whitespace-nowrap">
-                                            {getAccountCategory(row.Kode_Akun)}
-                                        </td>
                                         <td className="py-1.5 px-3 border-r border-gray-300 font-medium text-[11px] leading-snug break-words">
                                             {row.Nama_Akun || '-'}
                                         </td>
                                         <td className="py-1.5 px-1.5 text-right border-r border-gray-300 font-mono text-[10.5px] whitespace-nowrap">
-                                            {formatRupiah(row.Saldo_Awal)}
+                                            <span className="screen-number">{formatExcelNumber(row.Saldo_Awal)}</span><span className="print-number">{formatPrintNumber(row.Saldo_Awal)}</span>
                                         </td>
                                         <td className="py-1.5 px-1.5 text-right border-r border-gray-300 font-mono text-[10.5px] text-rose-700 whitespace-nowrap">
-                                            {Number(row.Ajp_Debit || 0) > 0 ? formatRupiah(row.Ajp_Debit) : 'Rp 0'}
+                                            <span className="screen-number">{formatExcelNumber(row.Ajp_Debit)}</span><span className="print-number">{formatPrintNumber(row.Ajp_Debit)}</span>
                                         </td>
                                         <td className="py-1.5 px-1.5 text-right border-r border-gray-300 font-mono text-[10.5px] text-blue-700 whitespace-nowrap">
-                                            {Number(row.Ajp_Kredit || 0) > 0 ? formatRupiah(row.Ajp_Kredit) : 'Rp 0'}
+                                            <span className="screen-number">{formatExcelNumber(row.Ajp_Kredit)}</span><span className="print-number">{formatPrintNumber(row.Ajp_Kredit)}</span>
                                         </td>
                                         <td className="py-1.5 px-1.5 text-right border-r border-gray-300 font-mono text-[10.5px] font-bold whitespace-nowrap">
-                                            {formatRupiah(row.Saldo)}
+                                            <span className="screen-number">{formatExcelNumber(row.Saldo)}</span><span className="print-number">{formatPrintNumber(row.Saldo)}</span>
                                         </td>
                                         <td
                                             className={`py-1.5 px-1.5 text-right border-r border-gray-300 font-mono font-bold text-[10.5px] whitespace-nowrap ${
@@ -565,7 +508,7 @@ export default function NabbRekapPrint() {
                                             }`}
                                         >
                                             {isUp ? '+' : ''}
-                                            {formatRupiah(diff)}
+                                            <span className="screen-number">{formatExcelNumber(diff)}</span><span className="print-number">{formatPrintNumber(diff)}</span>
                                         </td>
                                         <td
                                             className={`py-1.5 px-1 text-right border-r border-gray-300 font-mono font-bold text-[10.5px] whitespace-nowrap ${
@@ -580,28 +523,28 @@ export default function NabbRekapPrint() {
                             })
                         )}
                     </tbody>
-                    <tfoot>
+                    <tbody className="summary-rows">
                         <tr className="border-t-2 border-black font-bold bg-gray-100 text-[11px]">
-                            <td colSpan={4} className="py-2 px-3 text-right border-l border-r border-gray-300">
+                            <td colSpan={3} className="py-2 px-3 text-right border-l border-r border-gray-300">
                                 Total Ringkasan:
                             </td>
                             <td className="py-2 px-1.5 text-right border-r border-gray-300 font-mono text-[10.5px] whitespace-nowrap">
-                                {formatRupiah(summary.total_saldo_awal)}
+                                <span className="screen-number">{formatExcelNumber(summary.total_saldo_awal)}</span><span className="print-number">{formatPrintNumber(summary.total_saldo_awal)}</span>
                             </td>
                             <td className="py-2 px-1.5 text-right border-r border-gray-300 font-mono text-[10.5px] text-rose-700 whitespace-nowrap">
-                                {formatRupiah(summary.total_ajp_debit)}
+                                <span className="screen-number">{formatExcelNumber(summary.total_ajp_debit)}</span><span className="print-number">{formatPrintNumber(summary.total_ajp_debit)}</span>
                             </td>
                             <td className="py-2 px-1.5 text-right border-r border-gray-300 font-mono text-[10.5px] text-blue-700 whitespace-nowrap">
-                                {formatRupiah(summary.total_ajp_kredit)}
+                                <span className="screen-number">{formatExcelNumber(summary.total_ajp_kredit)}</span><span className="print-number">{formatPrintNumber(summary.total_ajp_kredit)}</span>
                             </td>
                             <td className="py-2 px-1.5 text-right border-r border-gray-300 font-mono text-[10.5px] text-emerald-800 whitespace-nowrap">
-                                {formatRupiah(summary.total_saldo)}
+                                <span className="screen-number">{formatExcelNumber(summary.total_saldo)}</span><span className="print-number">{formatPrintNumber(summary.total_saldo)}</span>
                             </td>
                             <td
                                 className={`py-2 px-1.5 text-right border-r border-gray-300 font-mono text-[10.5px] whitespace-nowrap ${(summary.total_diff_nominal ?? (Number(summary.total_saldo || 0) - Number(summary.total_saldo_awal || 0))) >= 0 ? 'text-emerald-800' : 'text-rose-800'}`}
                             >
                                 {(summary.total_diff_nominal ?? (Number(summary.total_saldo || 0) - Number(summary.total_saldo_awal || 0))) > 0 ? '+' : ''}
-                                {formatRupiah(summary.total_diff_nominal ?? (Number(summary.total_saldo || 0) - Number(summary.total_saldo_awal || 0)))}
+                                <span className="screen-number">{formatExcelNumber(summary.total_diff_nominal ?? (Number(summary.total_saldo || 0) - Number(summary.total_saldo_awal || 0)))}</span><span className="print-number">{formatPrintNumber(summary.total_diff_nominal ?? (Number(summary.total_saldo || 0) - Number(summary.total_saldo_awal || 0)))}</span>
                             </td>
                             <td
                                 className={`py-2 px-1 text-right border-r border-gray-300 font-mono text-[10.5px] whitespace-nowrap ${(summary.total_diff_percent ?? 0) >= 0 ? 'text-emerald-800' : 'text-rose-800'}`}
@@ -610,7 +553,22 @@ export default function NabbRekapPrint() {
                                 {Number(summary.total_diff_percent ?? 0).toFixed(2)}%
                             </td>
                         </tr>
-                    </tfoot>
+                        {[
+                            ['TOTAL BIAYA - BIAYA', financialSummary.cost_51],
+                            ['LABA/RUGI BERSIH BULAN INI', financialSummary.current_net],
+                            ['LABA/RUGI BERSIH BULAN LALU', financialSummary.previous_net],
+                            ['LABA/RUGI BERSIH S/D BULAN INI', financialSummary.ytd_net],
+                        ].map(([label, value]) => (
+                            <tr key={label} className="financial-summary-row text-xs font-bold">
+                                <td colSpan={7} className="py-1.5 px-3 text-center border border-[#cbd5a6]">
+                                    {label}
+                                </td>
+                                <td colSpan={2} className="py-1.5 px-3 text-right border border-[#cbd5a6] font-mono font-semibold">
+                                    {value == null ? '—' : formatRupiah(value)}
+                                </td>
+                            </tr>
+                        ))}
+                    </tbody>
                 </table>
             )}
 

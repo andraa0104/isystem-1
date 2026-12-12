@@ -562,7 +562,7 @@ export default function Dashboard({
     });
 
     const salesHppRequest = useCachedRequest({
-        key: `salesHpp:v3:${salesHppRange}`,
+        key: `salesHpp:v4:${salesHppRange}`,
         enabled:
             canViewSalesHppCard && canViewAnySalesMetric &&
             (salesHppView.inView || prefetchPriorityCards),

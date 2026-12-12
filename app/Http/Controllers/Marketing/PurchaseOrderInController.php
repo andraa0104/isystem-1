@@ -296,6 +296,35 @@ class PurchaseOrderInController
 
     public function index(Request $request)
     {
+        $adjustmentSummary = [];
+        $adjustmentError = null;
+        try {
+            $connection = DB::connection();
+            $prefix = $this->resolveDatabasePrefix($request);
+            $connection->transaction(function () use ($connection, $prefix, &$adjustmentSummary) {
+                $rows = $connection->table('tb_detailpoin')
+                    ->where('kode_poin', 'like', $prefix.'.POIN-%')
+                    ->whereRaw('CAST(COALESCE(NULLIF(sisa_qtypr, \'\'), 0) AS DECIMAL(18,4)) > CAST(COALESCE(NULLIF(sisa_qtydo, \'\'), 0) AS DECIMAL(18,4))')
+                    ->lockForUpdate()
+                    ->get(['id', 'kode_poin', 'kd_material', 'sisa_qtypr', 'sisa_qtydo']);
+
+                foreach ($rows as $row) {
+                    $before = (float) ($row->sisa_qtypr ?? 0);
+                    $after = (float) ($row->sisa_qtydo ?? 0);
+                    $adjustmentSummary[] = [
+                        'kode_poin' => $row->kode_poin,
+                        'kd_material' => $row->kd_material,
+                        'nm_material' => $row->kd_material,
+                        'sisa_pr_sebelum' => $before,
+                        'sisa_pr_sesudah' => $after,
+                    ];
+                    $connection->table('tb_detailpoin')->where('id', $row->id)->update(['sisa_qtypr' => $after]);
+                }
+            });
+        } catch (Throwable $e) {
+            $adjustmentError = 'Penyesuaian sisa PR gagal: '.$e->getMessage();
+            Log::error($adjustmentError);
+        }
         $search = trim((string) $request->query('search', ''));
         $perPageInput = $request->query('per_page', 5);
         $perPage = $perPageInput === 'all' ? null : (is_numeric($perPageInput) ? max(1, (int) $perPageInput) : 5);
@@ -305,6 +334,8 @@ class PurchaseOrderInController
         $page = max(1, (int) $request->query('page', 1));
 
         return Inertia::render('marketing/purchase-order-in/index', [
+            'adjustmentSummary' => $adjustmentSummary,
+            'adjustmentError' => $adjustmentError,
             'realtimeChannel' => PurchaseOrderInChanged::currentChannel(),
             'serverToday' => now()->toDateString(),
             'purchaseOrderIns' => [],

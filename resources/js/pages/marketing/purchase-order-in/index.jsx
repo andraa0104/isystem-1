@@ -23,6 +23,7 @@ import {
 } from '@/lib/purchase-order-in';
 import { cn } from '@/lib/utils';
 import { Head, router, usePage } from '@inertiajs/react';
+import { motion } from 'motion/react';
 import {
     AlertCircle,
     BarChart3,
@@ -261,6 +262,8 @@ export default function PurchaseOrderInIndex({
     serverToday = null,
     pagination: initialPagination = {},
     realtimeChannel = null,
+    adjustmentSummary = [],
+    adjustmentError = null,
 }) {
     const today = getBusinessDate();
     const isMobile = useSyncExternalStore(
@@ -1519,6 +1522,23 @@ export default function PurchaseOrderInIndex({
                         </div>
                     </div>
                 </section>
+
+                <motion.section
+                    initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.35, ease: 'easeOut' }}
+                    className="relative isolate overflow-hidden rounded-2xl border border-sidebar-border/70 bg-card p-4 sm:p-5 shadow-xs"
+                >
+                    <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-emerald-500/50 to-transparent" />
+                    <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="flex items-center gap-3">
+                            <motion.span initial={{ scale: 0.8 }} animate={{ scale: 1 }} transition={{ type: 'spring', stiffness: 300, damping: 18 }} className={`inline-flex size-10 shrink-0 items-center justify-center rounded-xl border ${adjustmentError ? 'bg-rose-500/10 text-rose-600 border-rose-500/20' : 'bg-emerald-500/10 text-emerald-600 border-emerald-500/20'}`}><ClipboardCheck className="size-5" /></motion.span>
+                            <div><h2 className="text-sm font-bold tracking-tight">Penyesuaian Sisa PR</h2><p className="mt-0.5 text-xs text-muted-foreground">Sisa PR yang melebihi sisa DO disamakan dengan sisa DO.</p></div>
+                        </div>
+                        <span className={`inline-flex w-fit items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold ${adjustmentError ? 'bg-rose-500/10 text-rose-600 border-rose-500/20' : 'bg-emerald-500/10 text-emerald-600 border-emerald-500/20'}`}><span className={`size-1.5 rounded-full ${adjustmentError ? 'bg-rose-500' : 'bg-emerald-500'}`} />{adjustmentError ? 'Perlu perhatian' : `Selesai · ${adjustmentSummary.length} material`}</span>
+                    </div>
+                    <div className="mt-4 flex items-center gap-3"><div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted"><motion.div initial={{ width: 0 }} animate={{ width: '100%' }} transition={{ duration: 0.65, ease: 'easeOut' }} className={`h-full rounded-full ${adjustmentError ? 'bg-rose-500' : 'bg-gradient-to-r from-emerald-500 to-teal-500'}`} /></div><span className="w-10 text-right text-[10px] font-bold tabular-nums text-muted-foreground">100%</span></div>
+                    <motion.pre initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.15 }} className="mt-3 max-h-40 overflow-auto rounded-xl border border-sidebar-border/60 bg-muted/30 p-3 font-mono text-[11px] leading-relaxed text-muted-foreground">{adjustmentError || (adjustmentSummary.length ? adjustmentSummary.map((row) => `[OK] ${row.kode_poin} | ${row.kd_material}: ${row.sisa_pr_sebelum} -> ${row.sisa_pr_sesudah}`).join('\n') : '[OK] Tidak ada sisa PR yang melebihi sisa DO.')}</motion.pre>
+                </motion.section>
 
                 {/* ─── 2. KPI Summary Metric Cards ───────────────────────────────── */}
 

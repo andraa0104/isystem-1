@@ -506,16 +506,16 @@ class NabbRekapController
                 });
             }
 
-            // 3. Formula penyesuaian saldo: Debit > Kredit -> Saldo berkurang, Kredit > Debit -> Saldo bertambah
+            // Saldo normal AK berada di kredit; saldo normal AD berada di debit.
             $rawSaldoSql = $saldoCol ? "COALESCE(tb_nabbrekap.{$saldoCol}, 0)" : '0';
             $debitAjpSql = $hasAjpTable ? 'COALESCE(ajp.total_debit, 0)' : '0';
             $kreditAjpSql = $hasAjpTable ? 'COALESCE(ajp.total_kredit, 0)' : '0';
 
             $adjustedSaldoSql = "CASE
-                WHEN {$debitAjpSql} > {$kreditAjpSql}
-                    THEN ({$rawSaldoSql} - ({$debitAjpSql} - {$kreditAjpSql}))
-                WHEN {$kreditAjpSql} > {$debitAjpSql}
-                    THEN ({$rawSaldoSql} + ({$kreditAjpSql} - {$debitAjpSql}))
+                WHEN RIGHT(TRIM(tb_nabbrekap.Kode_Akun), 2) = 'AK'
+                    THEN ({$rawSaldoSql} + {$kreditAjpSql} - {$debitAjpSql})
+                WHEN RIGHT(TRIM(tb_nabbrekap.Kode_Akun), 2) = 'AD'
+                    THEN ({$rawSaldoSql} + {$debitAjpSql} - {$kreditAjpSql})
                 ELSE {$rawSaldoSql}
             END";
 
@@ -641,6 +641,10 @@ class NabbRekapController
             $totAkhir = (float) ($summaryRow->total_saldo ?? 0);
             $totDiff = round($totAkhir - $totAwal, 2);
             $totDiffPct = $totAwal != 0.0 ? round(($totDiff / abs($totAwal)) * 100, 2) : ($totAkhir != 0.0 ? 100.0 : 0.0);
+            $financialSummary = $this->buildFinancialSummary(
+                $this->resolveLatestMonth($periodType, $period), $rekapCols, $kodeAkunCol,
+                $saldoCol, $endDateCol, $kodeNabbCol, $hasAjpTable
+            );
 
             return response()->json([
                 'isCompare' => false,
@@ -667,6 +671,7 @@ class NabbRekapController
                     'negative_count' => (int) ($summaryRow->negative_count ?? 0),
                     'zero_count' => (int) ($summaryRow->zero_count ?? 0),
                     'adjusted_count' => (int) ($summaryRow->adjusted_count ?? 0),
+                    'financial_summary' => $financialSummary,
                 ],
             ]);
         } catch (\Throwable $e) {
@@ -875,6 +880,7 @@ class NabbRekapController
                 $summarySelects[] = DB::raw("COALESCE(SUM(CASE WHEN LEFT(acc.kode_akun, 1) = '4' THEN ABS({$sSql}) ELSE 0 END), 0) as total_pendapatan_{$idx}");
                 $summarySelects[] = DB::raw("COALESCE(SUM(CASE WHEN LEFT(acc.kode_akun, 1) = '5' THEN ABS({$sSql}) ELSE 0 END), 0) as total_biaya_operasional_{$idx}");
                 $summarySelects[] = DB::raw("COALESCE(SUM(CASE WHEN LEFT(acc.kode_akun, 1) = '6' THEN ABS({$sSql}) ELSE 0 END), 0) as total_hpp_{$idx}");
+                $summarySelects[] = DB::raw("COALESCE(SUM(CASE WHEN LEFT(acc.kode_akun, 1) IN ('5','6','7','8','9') THEN ABS({$sSql}) ELSE 0 END), 0) as total_beban_{$idx}");
             }
 
             $summaryRow = (clone $query)->select($summarySelects)->first();
@@ -956,6 +962,7 @@ class NabbRekapController
                     'total_pendapatan' => (float) ($summaryRow->{"total_pendapatan_{$idx}"} ?? 0),
                     'total_biaya_operasional' => (float) ($summaryRow->{"total_biaya_operasional_{$idx}"} ?? 0),
                     'total_hpp' => (float) ($summaryRow->{"total_hpp_{$idx}"} ?? 0),
+                    'total_beban' => (float) ($summaryRow->{"total_beban_{$idx}"} ?? 0),
                 ];
             }
 
@@ -963,6 +970,10 @@ class NabbRekapController
             $totEnd = (float) ($summaryRow->{"total_saldo_{$lastIdx}"} ?? 0);
             $totDiff = (float) ($summaryRow->total_diff_nominal ?? ($totEnd - $totStart));
             $totDiffPct = $totStart != 0.0 ? round(($totDiff / abs($totStart)) * 100, 2) : ($totEnd != 0.0 ? 100.0 : 0.0);
+            $financialSummary = $this->buildFinancialSummary(
+                $this->resolveLatestMonth($compareType, (string) ($periods[$lastIdx] ?? '')),
+                $rekapCols, $kodeAkunCol, $saldoCol, $endDateCol, $kodeNabbCol, $hasAjpTable
+            );
 
             return response()->json([
                 'isCompare' => true,
@@ -986,6 +997,7 @@ class NabbRekapController
                     'count_up' => (int) ($summaryRow->count_up ?? 0),
                     'count_down' => (int) ($summaryRow->count_down ?? 0),
                     'count_same' => (int) ($summaryRow->count_same ?? 0),
+                    'financial_summary' => $financialSummary,
                     // Backward-compatible keys
                     'total_saldo_1' => $totStart,
                     'total_saldo_2' => $totEnd,
@@ -1015,6 +1027,92 @@ class NabbRekapController
                 'error' => 'Gagal memproses komparasi NABB Rekap: ' . $e->getMessage(),
             ], 500);
         }
+    }
+
+    /**
+     * Membangun subquery agregasi saldo disesuaikan per akun untuk 1 periode (bulan atau tahun).
+     */
+    private function resolveLatestMonth(string $periodType, string $period): string
+    {
+        $availableMonths = $this->getPeriodOptions();
+        if ($periodType === 'month' && preg_match('/^\d{4}-\d{2}$/', $period)) {
+            return $period;
+        }
+
+        $year = $periodType === 'year' && preg_match('/^\d{4}$/', $period) ? $period : null;
+        $months = array_values(array_filter($availableMonths, function ($month) use ($year, $periodType, $period) {
+            if ($year !== null) return str_starts_with($month, $year . '-');
+            if ($periodType === 'all' && $period !== '') return $month <= $period;
+            return true;
+        }));
+        sort($months);
+        return $months ? end($months) : '';
+    }
+
+    /** Ringkasan laba rugi dari saldo akun real untuk bulan terpilih, bulan lalu, dan YTD. */
+    private function buildFinancialSummary(
+        string $targetMonth,
+        array $rekapCols,
+        string $kodeAkunCol,
+        ?string $saldoCol,
+        ?string $endDateCol,
+        string $kodeNabbCol,
+        bool $hasAjpTable
+    ): array {
+        if (!preg_match('/^(\d{4})-(\d{2})$/', $targetMonth, $match)) {
+            return ['period' => '', 'previous_period' => '', 'cost_51' => 0, 'current_net' => 0, 'previous_net' => null, 'ytd_net' => 0];
+        }
+
+        $rekapYmSql = $this->getRekapYmSql($endDateCol, $kodeNabbCol);
+        $ajpYmSql = $this->getAjpYmSql();
+        $rawSaldoSql = $saldoCol ? "COALESCE(tb_nabbrekap.{$saldoCol}, 0)" : '0';
+        $months = [];
+        for ($month = 1; $month <= (int) $match[2]; $month++) {
+            $months[] = sprintf('%04d-%02d', (int) $match[1], $month);
+        }
+
+        $monthly = [];
+        foreach ($months as $month) {
+            $periodRows = $this->buildPeriodAggregationQuery(
+                $month, 'month', $rekapYmSql, $ajpYmSql, $rawSaldoSql, $hasAjpTable
+            );
+            $totals = DB::query()->fromSub($periodRows, 'financial_period')
+                ->selectRaw("COALESCE(SUM(CASE WHEN LEFT(TRIM(financial_period.kode_akun), 1) = '4' THEN ABS(financial_period.saldo) ELSE 0 END), 0) as income")
+                ->selectRaw("COALESCE(SUM(CASE WHEN LEFT(TRIM(financial_period.kode_akun), 1) IN ('5','6','7','8','9') THEN ABS(financial_period.saldo) ELSE 0 END), 0) as expenses")
+                ->selectRaw("COALESCE(SUM(CASE WHEN TRIM(financial_period.kode_akun) LIKE '51%' THEN ABS(financial_period.saldo) ELSE 0 END), 0) as cost_51")
+                ->first();
+            $monthly[$month] = [
+                'net' => (float) ($totals->income ?? 0) - (float) ($totals->expenses ?? 0),
+                'cost_51' => (float) ($totals->cost_51 ?? 0),
+            ];
+        }
+
+        $previousMonth = Carbon::createFromFormat('Y-m', $targetMonth)->subMonth()->format('Y-m');
+        if (!array_key_exists($previousMonth, $monthly)) {
+            $previousRows = $this->buildPeriodAggregationQuery(
+                $previousMonth, 'month', $rekapYmSql, $ajpYmSql, $rawSaldoSql, $hasAjpTable
+            );
+            $previousTotals = DB::query()->fromSub($previousRows, 'financial_previous')
+                ->selectRaw("COALESCE(SUM(CASE WHEN LEFT(TRIM(financial_previous.kode_akun), 1) = '4' THEN ABS(financial_previous.saldo) ELSE 0 END), 0) as income")
+                ->selectRaw("COALESCE(SUM(CASE WHEN LEFT(TRIM(financial_previous.kode_akun), 1) IN ('5','6','7','8','9') THEN ABS(financial_previous.saldo) ELSE 0 END), 0) as expenses")
+                ->first();
+            $monthly[$previousMonth] = [
+                'net' => (float) ($previousTotals->income ?? 0) - (float) ($previousTotals->expenses ?? 0),
+                'cost_51' => 0,
+            ];
+        }
+        $previousYearToDate = str_starts_with($previousMonth, $match[1] . '-')
+            ? array_sum(array_map(fn ($month) => $monthly[$month]['net'] ?? 0, array_values(array_filter($months, fn ($month) => $month <= $previousMonth))))
+            : 0;
+
+        return [
+            'period' => $targetMonth,
+            'previous_period' => $previousMonth,
+            'cost_51' => $monthly[$targetMonth]['cost_51'] ?? 0,
+            'current_net' => $monthly[$targetMonth]['net'] ?? 0,
+            'previous_net' => $previousYearToDate,
+            'ytd_net' => array_sum(array_map(fn ($month) => $monthly[$month]['net'] ?? 0, $months)),
+        ];
     }
 
     /**
@@ -1128,12 +1226,11 @@ class NabbRekapController
         $debitSql = $hasAjpTable ? 'COALESCE(ajp.total_debit, 0)' : '0';
         $kreditSql = $hasAjpTable ? 'COALESCE(ajp.total_kredit, 0)' : '0';
 
-        // Formula: Debit > Kredit -> Saldo berkurang, Kredit > Debit -> Saldo bertambah
         $adjustedSql = "CASE
-            WHEN {$debitSql} > {$kreditSql}
-                THEN (COALESCE(r.saldo_awal, 0) - ({$debitSql} - {$kreditSql}))
-            WHEN {$kreditSql} > {$debitSql}
-                THEN (COALESCE(r.saldo_awal, 0) + ({$kreditSql} - {$debitSql}))
+            WHEN RIGHT(TRIM(bp.kode_akun), 2) = 'AK'
+                THEN (COALESCE(r.saldo_awal, 0) + {$kreditSql} - {$debitSql})
+            WHEN RIGHT(TRIM(bp.kode_akun), 2) = 'AD'
+                THEN (COALESCE(r.saldo_awal, 0) + {$debitSql} - {$kreditSql})
             ELSE COALESCE(r.saldo_awal, 0)
         END";
 

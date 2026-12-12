@@ -9,6 +9,8 @@ import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
+import { motion } from "motion/react";
+import { usePage } from "@inertiajs/react";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 
 const SIDEBAR_COOKIE_NAME = "sidebar_state";
@@ -463,10 +465,12 @@ function SidebarMenuButton({
     size = "default",
     tooltip,
     className,
+    children,
     ...props
 }) {
     const Comp = asChild ? Slot : "button";
     const { isMobile, state } = useSidebar();
+    const pageUrl = usePage().url;
     const button = (
         <Comp
             data-slot="sidebar-menu-button"
@@ -475,7 +479,12 @@ function SidebarMenuButton({
             data-active={isActive}
             className={cn(sidebarMenuButtonVariants({ variant, size }), className)}
             {...props}
-        />
+        >
+            <span className="relative z-0 flex min-w-0 flex-1 items-center gap-2">
+                {isActive && <motion.span key={pageUrl} layoutId="sidebar-active-indicator" initial={{ opacity: 0, scale: 0.92, x: -5 }} animate={{ opacity: 1, scale: 1, x: 0 }} transition={{ type: "spring", stiffness: 420, damping: 30 }} className="pointer-events-none absolute inset-0 rounded-lg bg-sidebar-accent/90 shadow-sm ring-1 ring-emerald-500/15" aria-hidden="true" />}
+                <span className="relative z-10 flex min-w-0 flex-1 items-center gap-2">{children}</span>
+            </span>
+        </Comp>
     );
 
     if (!tooltip) {
@@ -587,9 +596,11 @@ function SidebarMenuSubButton({
     size = "md",
     isActive = false,
     className,
+    children,
     ...props
 }) {
     const Comp = asChild ? Slot : "a";
+    const pageUrl = usePage().url;
     return (
         <Comp
             data-slot="sidebar-menu-sub-button"
@@ -605,7 +616,12 @@ function SidebarMenuSubButton({
                 className
             )}
             {...props}
-        />
+        >
+            <span className="relative z-0 flex min-w-0 flex-1 items-center gap-2">
+                {isActive && <motion.span key={pageUrl} layoutId="sidebar-active-indicator" initial={{ opacity: 0, scale: 0.92, x: -5 }} animate={{ opacity: 1, scale: 1, x: 0 }} transition={{ type: "spring", stiffness: 420, damping: 30 }} className="pointer-events-none absolute inset-0 rounded-lg bg-sidebar-accent/80" aria-hidden="true" />}
+                <span className="relative z-10 flex min-w-0 flex-1 items-center gap-2">{children}</span>
+            </span>
+        </Comp>
     );
 }
 
